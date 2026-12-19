@@ -37,10 +37,18 @@ final class Places {
         }
     }
 
-    /** What fits [query] at the next step after [path]: only what is exactly it, if there is such. Blocks. */
+    /** From how many letters on the directory can be asked; 0 when it lists everything. */
+    static int least(String operator, int step) {
+        Step s = steps(operator)[step];
+        if (operator.equals("mykolaiv-oe") || operator.equals("poltava-oe") || s == Step.HOUSE) return 0;
+        return operator.equals("lviv-oe") || operator.equals("ternopil-oe") ? 2 : 3;
+    }
+
+    /** What fits [query] at the next step after [path], the closest first. A house number after a street does no harm. Blocks. */
     static List<Choice> options(String operator, List<String> path, String query, Sources.Web w) throws IOException {
         Step step = steps(operator)[path.size()];
         String last = path.isEmpty() ? "" : path.get(path.size() - 1);
+        if (step != Step.HOUSE && longest(query).length() < least(operator, path.size())) return new ArrayList<>();
         List<Choice> l;
         switch (operator) {
             case "lviv-oe": case "ternopil-oe": {
@@ -58,15 +66,16 @@ final class Places {
             }
             case "poltava-oe": l = step == Step.BRANCH ? branches(w.get(POLTAVA + "disconnection/power-outages/", null)) : poltava(path, w); break;
             default: {
-                String number = query.replaceAll("^\\D+|(?<=\\d)\\D.*", "");
                 // The directory writes "8А" where people type "8-а".
-                l = yasno(step, operator, path, step != Step.HOUSE ? bare(query) : number.isEmpty() ? bare(query) : number, w);
+                String number = query.replaceAll("^\\D+|(?<=\\d)\\D.*", "");
+                l = yasno(step, operator, path, step != Step.HOUSE ? bare(query) : number, w);
                 if (l.isEmpty() && step != Step.HOUSE && !longest(query).equals(bare(query))) l = yasno(step, operator, path, longest(query), w);
             }
         }
         List<Choice> found = pick(l, query);
-        // Not there as written: those with the same number.
-        return found.isEmpty() && step == Step.HOUSE ? pick(l, query.replaceAll("^\\D+|(?<=\\d)\\D.*", "")) : found;
+        if (!found.isEmpty()) return found;
+        // A house that isn't there as written: those with the same number. A street: without the house.
+        return pick(l, step == Step.HOUSE ? query.replaceAll("^\\D+|(?<=\\d)\\D.*", "") : street(query));
     }
 
     /** The group such as 4.1, or an empty string when the directory has none for the address. */
@@ -107,7 +116,7 @@ final class Places {
     }
 
     private static List<Choice> yasno(Step step, String operator, List<String> path, String query, Sources.Web w) throws IOException {
-        if (query.length() < (step == Step.HOUSE ? 1 : 3)) return new ArrayList<>();
+        if (step != Step.HOUSE && query.length() < 3) return new ArrayList<>();
         return named(w.get(yasno(step == Step.CITY ? "cities" : step == Step.STREET ? "streets" : "houses", operator, path) + "&query=" + url(query), null, JSON), "id", "value");
     }
 
@@ -181,10 +190,23 @@ final class Places {
 
     // ---- Words.
 
-    private static final Pattern KIND = Sources.re("^(?:вулиця|вул|проспект|просп|пр-т|пр|провулок|пров|бульвар|бульв|бул|площа|пл|місто|м|село|с|селище|смт|с-ще|будинок|буд|№)(?:\\.\\s{0,3}|\\s{1,3})");
+    private static final HashSet<String> KINDS = new HashSet<>(Arrays.asList(("вулиця вул проспект просп пр-т пр провулок пров бульвар бульв бул площа пл набережна наб "
+        + "узвіз шосе місто м село с селище смт с-ще будинок буд № київ").split(" ")));
 
-    /** "вул. Руська" without its kind. */
-    static String bare(String s) { return KIND.matcher(s.trim()).replaceFirst("").trim(); }
+    /** Without the kinds wherever they stand: "вул. Руська" and "Руська вулиця" are "Руська". A name made of them only stays. */
+    static String bare(String s) {
+        StringBuilder b = new StringBuilder();
+        s = s.trim().replaceAll("[\\s,.\\u2116]+", " ").trim();
+        for (String w : s.split(" ")) if (!KINDS.contains(w.toLowerCase(Locale.ROOT))) b.append(b.length() == 0 ? "" : " ").append(w);
+        return b.length() == 0 ? s : b.toString();
+    }
+
+    private static final Pattern LAST = Pattern.compile("^(.*\\p{L}{2}.*) (\\d+\\s?[-/]?\\s?[\\p{L}\\d]{0,3})$");
+    /** A house number typed after the street, or an empty string. */
+    static String house(String s) { Matcher m = LAST.matcher(bare(s)); return m.matches() ? m.group(2) : ""; }
+    /** The street without that number. */
+    static String street(String s) { Matcher m = LAST.matcher(bare(s)); return m.matches() ? m.group(1) : bare(s); }
+
     /** The directories look for one piece of text, so the longest word is the surest. */
     static String longest(String s) {
         String best = "";
@@ -208,25 +230,34 @@ final class Places {
 
     private static String community(String name) { return name.replaceAll(" \\([^()]* громада\\)$", ""); }
 
-    /** Those that have every word of [query], in order; only the exact ones if there are any. */
+    /** Those that have every word of [query]: the very one first, then those that start with it, then the rest. */
     static List<Choice> pick(List<Choice> all, String query) {
-        String whole = PlanCore.compact(bare(query));
-        List<Choice> same = new ArrayList<>(), like = new ArrayList<>();
+        String whole = PlanCore.compact(bare(query)), kind = kind(query);
+        List<Choice> l = new ArrayList<>();
         HashSet<String> seen = new HashSet<>();
         for (Choice c : all) {
-            if (!seen.add(c.id)) continue;
-            String name = PlanCore.compact(bare(community(c.name)));
-            if (!whole.isEmpty() && name.equals(whole)) { same.add(c); continue; }
+            String name = PlanCore.compact(c.name);
             boolean has = true;
             for (String w : bare(query).split("\\s+")) has &= name.contains(PlanCore.compact(w));
-            if (has) like.add(c);
+            if (has && seen.add(c.id)) l.add(c);
         }
-        List<Choice> l = same.isEmpty() ? like : same;
         Collections.sort(l, (a, b) -> {
-            boolean x = PlanCore.compact(bare(a.name)).startsWith(whole), y = PlanCore.compact(bare(b.name)).startsWith(whole);
-            return x != y ? x ? -1 : 1 : key(a.name).compareTo(key(b.name));
+            int x = rank(a, whole), y = rank(b, whole);
+            if (x != y) return x - y;
+            boolean p = !kind.isEmpty() && kind.equals(kind(a.name)), q = !kind.isEmpty() && kind.equals(kind(b.name));
+            return p != q ? p ? -1 : 1 : key(a.name).compareTo(key(b.name));
         });
         return l;
+    }
+    private static final String[] SAME = {"вулиця вул", "проспект просп пр-т пр", "провулок пров", "бульвар бульв бул", "площа пл", "набережна наб"};
+    /** Which of those the text has, or an empty string. */
+    private static String kind(String s) {
+        for (String w : s.toLowerCase(Locale.ROOT).split("[\\s,.]+")) for (String k : SAME) if (Arrays.asList(k.split(" ")).contains(w)) return k;
+        return "";
+    }
+    private static int rank(Choice c, String whole) {
+        String n = PlanCore.compact(bare(community(c.name)));
+        return n.equals(whole) ? 0 : n.startsWith(whole) ? 1 : 2;
     }
 
     private static final Pattern NUMBER = Pattern.compile("\\d{1,9}");

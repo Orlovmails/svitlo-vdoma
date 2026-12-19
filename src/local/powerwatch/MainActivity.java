@@ -13,12 +13,16 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.view.View;
+import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ListView;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -28,6 +32,8 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -179,9 +185,9 @@ public class MainActivity extends Activity {
             say(o.name + ": " + getString(id.equals("vinnytsia-oe") ? R.string.why_closed : id.equals("kherson-oe") ? R.string.why_cabinet
                 : id.equals("chernihiv-oe") ? R.string.why_picture : R.string.why_none) + "\n\n" + o.site);
         } else if (Places.steps(id).length == 0) group(o);
-        else if (!byList(o)) walk(o, new ArrayList<>(), "");
+        else if (!byList(o)) walk(o, new ArrayList<>(), "", "");
         else list(R.string.ask_how, new String[] {getString(R.string.by_address), getString(R.string.by_group)}, i -> {
-            if (i == 0) walk(o, new ArrayList<>(), ""); else group(o);
+            if (i == 0) walk(o, new ArrayList<>(), "", ""); else group(o);
         }).show();
     }
 
@@ -196,62 +202,124 @@ public class MainActivity extends Activity {
         b.show();
     }
 
-    /** The next step of the address after [path], or its group after the last one. */
-    private void walk(Sources.Operator o, List<String> path, String place) {
+    /** The next step of the address after [path], or its group after the last one. [typed] is a house number already given. */
+    private void walk(Sources.Operator o, List<String> path, String place, String typed) {
         Places.Step[] steps = Places.steps(o.id);
-        if (path.size() == steps.length) {
-            look(() -> {
+        if (path.size() < steps.length) { suggest(o, path, place, typed); return; }
+        toast(R.string.working);
+        new Thread(() -> {
+            try {
                 String g = Places.group(o.id, path, Plan.web(this));
-                return () -> { if (g.isEmpty()) missing(o, R.string.no_group, null); else setGroup(o, path, place, g); };
-            });
-            return;
-        }
-        int title;
-        switch (steps[path.size()]) {
-            case BRANCH: options(o, path, place, R.string.ask_branch, ""); return;
-            case CITY: title = R.string.ask_city; break;
-            case STREET: title = R.string.ask_street; break;
-            default: title = R.string.ask_house;
+                runOnUiThread(() -> { if (!isFinishing()) { if (g.isEmpty()) missing(o); else setGroup(o, path, place, g); } });
+            } catch (java.io.IOException | RuntimeException e) {
+                android.util.Log.w("PowerWatch", "address: " + e);
+                say(getString(R.string.no_site));
+            }
+        }).start();
+    }
+
+    /** A field with what the directory has for it below, changing as one types. */
+    private void suggest(Sources.Operator o, List<String> path, String place, String typed) {
+        int step = path.size(), least = Places.least(o.id, step), title, hint;
+        Places.Step kind = Places.steps(o.id)[step];
+        switch (kind) {
+            case BRANCH: title = R.string.ask_branch; hint = R.string.h_branch; break;
+            case CITY: title = R.string.ask_city; hint = R.string.h_city; break;
+            case STREET: title = R.string.ask_street; hint = R.string.h_street; break;
+            default: title = R.string.ask_house; hint = R.string.h_house;
         }
         EditText e = new EditText(this);
-        e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS | (kind == Places.Step.HOUSE ? 0 : InputType.TYPE_TEXT_FLAG_CAP_SENTENCES));
         e.setSingleLine();
+        e.setHint(hint);
+        TextView note = new TextView(this);
+        note.setPadding(dp(4), dp(4), dp(4), dp(4));
+        ArrayAdapter<String> names = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1);
+        ListView list = new ListView(this);
+        list.setAdapter(names);
         LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
         l.setPadding(dp(20), dp(8), dp(20), 0);
-        l.addView(e, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-        AlertDialog d = new AlertDialog.Builder(this).setTitle(title).setView(l).setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(android.R.string.ok, (x, i) -> {
-                String q = e.getText().toString().trim();
-                if (q.isEmpty()) walk(o, path, place); else options(o, path, place, title, q);
-            }).create();
-        d.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
-        d.show();
-    }
-
-    private void options(Sources.Operator o, List<String> path, String place, int title, String query) {
-        look(() -> {
-            List<Places.Choice> l = Places.options(o.id, path, query, Plan.web(this));
-            return () -> {
-                if (l.isEmpty()) { missing(o, R.string.no_address, () -> walk(o, path, place)); return; }
-                Picked next = i -> {
-                    List<String> p = new ArrayList<>(path);
-                    p.add(l.get(i).id);
-                    // The branch of the operator isn't a part of the address.
-                    walk(o, p, query.isEmpty() ? place : place + (place.isEmpty() ? "" : ", ") + l.get(i).name.trim());
-                };
-                if (l.size() == 1) { next.use(0); return; }
-                String[] names = new String[l.size()];
-                for (int i = 0; i < names.length; i++) names[i] = l.get(i).name;
-                list(title, names, next).show();
-            };
-        });
-    }
-
-    /** The directory hasn't got it: again, or the group from the list. */
-    private void missing(Sources.Operator o, int why, Runnable again) {
-        AlertDialog.Builder b = new AlertDialog.Builder(this).setMessage(getString(why, o.name)).setNegativeButton(android.R.string.cancel, null);
-        if (again != null) b.setPositiveButton(R.string.b_again, (d, i) -> again.run());
+        l.addView(e);
+        l.addView(note);
+        l.addView(list, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
+        l.setMinimumHeight(dp(420));
+        AlertDialog.Builder b = new AlertDialog.Builder(this).setTitle(place.isEmpty() ? getString(title) : getString(title) + " (" + place + ")").setView(l)
+            .setNegativeButton(android.R.string.cancel, null);
         if (byList(o)) b.setNeutralButton(R.string.by_group, (d, i) -> group(o));
+        AlertDialog d = b.create();
+        List<Places.Choice> found = new ArrayList<>();
+        ExecutorService work = Executors.newSingleThreadExecutor();
+        Sources.Web web = new Kept(Plan.web(this));
+        int[] turn = {0};
+        Runnable look = () -> {
+            String q = e.getText().toString().trim();
+            int my = ++turn[0];
+            if (Places.longest(q).length() < least) {
+                found.clear(); names.clear(); note.setText(getString(R.string.type_more, least));
+                return;
+            }
+            note.setText(R.string.looking);
+            work.execute(() -> {
+                // Another letter has been typed meanwhile.
+                if (my != turn[0]) return;
+                List<Places.Choice> r = null;
+                try { r = Places.options(o.id, path, q, web); }
+                catch (java.io.IOException | RuntimeException x) { android.util.Log.w("PowerWatch", "address: " + x); }
+                List<Places.Choice> got = r;
+                runOnUiThread(() -> {
+                    if (my != turn[0] || !d.isShowing()) return;
+                    found.clear(); names.clear();
+                    if (got != null) { found.addAll(got); for (Places.Choice c : got) names.add(c.name); }
+                    note.setText(got == null ? R.string.no_site : got.isEmpty() ? kind == Places.Step.HOUSE ? R.string.no_house : R.string.no_address : R.string.tap_one);
+                    list.setSelection(0);
+                });
+            });
+        };
+        e.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int n, int m) { }
+            @Override public void onTextChanged(CharSequence s, int a, int n, int m) { }
+            @Override public void afterTextChanged(Editable s) { turn[0]++; handler.removeCallbacks(look); handler.postDelayed(look, 400); }
+        });
+        list.setOnItemClickListener((p, v, i, id) -> {
+            if (i >= found.size()) return;
+            Places.Choice c = found.get(i);
+            List<String> next = new ArrayList<>(path);
+            next.add(c.id);
+            d.dismiss();
+            // The branch of the operator isn't a part of the address.
+            walk(o, next, kind == Places.Step.BRANCH ? "" : place + (place.isEmpty() ? "" : ", ") + c.name.trim(),
+                kind == Places.Step.STREET ? Places.house(e.getText().toString()) : "");
+        });
+        d.setOnDismissListener(x -> { turn[0]++; handler.removeCallbacks(look); work.shutdownNow(); });
+        d.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+            | (kind == Places.Step.BRANCH ? android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN : android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE));
+        d.show();
+        e.setText(typed);
+        e.setSelection(e.length());
+    }
+
+    /** Remembers the answers while one step is being typed. Used by one thread. */
+    private static final class Kept implements Sources.Web {
+        private final Sources.Web w;
+        private final java.util.HashMap<String, String> had = new java.util.HashMap<>();
+        Kept(Sources.Web w) { this.w = w; }
+        @Override public String get(String url, String charset, String... headers) throws java.io.IOException {
+            String s = had.get(url);
+            if (s == null) { s = w.get(url, charset, headers); if (s.length() < 1 << 20) had.put(url, s); }
+            return s;
+        }
+        @Override public String post(String url, String name, String value) throws java.io.IOException {
+            String s = had.get(url + value);
+            if (s == null) had.put(url + value, s = w.post(url, name, value));
+            return s;
+        }
+        @Override public Pics.Pic png(String url) throws java.io.IOException { return w.png(url); }
+    }
+
+    private void missing(Sources.Operator o) {
+        AlertDialog.Builder b = new AlertDialog.Builder(this).setMessage(getString(R.string.no_group, o.name)).setNegativeButton(android.R.string.cancel, null);
+        if (byList(o)) b.setPositiveButton(R.string.by_group, (d, i) -> group(o));
         b.show();
     }
 
@@ -263,22 +331,7 @@ public class MainActivity extends Activity {
         say(getString(R.string.got_group, place.isEmpty() ? o.name : place, group));
     }
 
-    private interface Lookup { Runnable get() throws java.io.IOException; }
     private interface Picked { void use(int i); }
-
-    /** Runs [l] off the screen's thread and what it returns back on it. */
-    private void look(Lookup l) {
-        toast(R.string.working);
-        new Thread(() -> {
-            try {
-                Runnable then = l.get();
-                runOnUiThread(() -> { if (!isFinishing()) then.run(); });
-            } catch (java.io.IOException | RuntimeException e) {
-                android.util.Log.w("PowerWatch", "address: " + e);
-                say(getString(R.string.no_site));
-            }
-        }).start();
-    }
 
     private AlertDialog.Builder list(int title, String[] names, Picked then) {
         return new AlertDialog.Builder(this).setTitle(title).setItems(names, (d, i) -> then.use(i)).setNegativeButton(android.R.string.cancel, null);

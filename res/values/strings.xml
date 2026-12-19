@@ -111,12 +111,7 @@
   <string name="ask_group">Ваша очередь?</string>
   <string name="b_site">Где её узнать</string>
   <string name="b_no_plan">Без графика</string>
-  <string name="b_again">Ещё раз</string>
-  <string name="ask_branch">Какой участок или район?</string>
-  <string name="ask_city">Населённый пункт (по-украински)</string>
-  <string name="ask_street">Улица (по-украински)</string>
   <string name="ask_house">Номер дома</string>
-  <string name="no_address">В справочнике «%1$s» такого нет. Названия нужны на украинском</string>
   <string name="no_group">Справочник «%1$s» не указывает очередь для этого дома</string>
   <string name="no_site">Сайт не ответил. Попробуйте ещё раз</string>
   <string name="why_closed">сайт не даёт программам читать график</string>
@@ -125,4 +120,16 @@
   <string name="why_none">график почасовых отключений не публикуется</string>
   <string name="why_occupied">Временно оккупированная территория, графика нет</string>
   <string name="got_group">%1$s, очередь %2$s</string>
+  <string name="ask_branch">Участок или район</string>
+  <string name="h_branch">Название участка</string>
+  <string name="h_city">Например: Дніпро</string>
+  <string name="h_street">Например: Хрещатик</string>
+  <string name="h_house">Например: 22</string>
+  <string name="type_more">Пишите название по-украински, подсказки появятся сами (от %1$d букв)</string>
+  <string name="looking">Ищу…</string>
+  <string name="tap_one">Выберите из списка:</string>
+  <string name="no_address">Ничего не найдено. Название нужно на украинском</string>
+  <string name="ask_street">Улица</string>
+  <string name="ask_city">Населённый пункт</string>
+  <string name="no_house">Такого номера в справочнике нет. Можно выбрать очередь самому</string>
 </resources>

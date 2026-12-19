@@ -111,12 +111,8 @@
   <string name="ask_group">Ваша черга?</string>
   <string name="b_site">Де її дізнатися</string>
   <string name="b_no_plan">Без графіка</string>
-  <string name="b_again">Ще раз</string>
-  <string name="ask_branch">Яка дільниця або район?</string>
   <string name="ask_city">Населений пункт</string>
-  <string name="ask_street">Вулиця</string>
   <string name="ask_house">Номер будинку</string>
-  <string name="no_address">У довіднику «%1$s» такого немає. Спробуйте написати інакше</string>
   <string name="no_group">Довідник «%1$s» не вказує чергу для цього будинку</string>
   <string name="no_site">Сайт не відповів. Спробуйте ще раз</string>
   <string name="why_closed">сайт не дає програмам читати графік</string>
@@ -125,4 +121,15 @@
   <string name="why_none">графік погодинних відключень не публікується</string>
   <string name="why_occupied">Тимчасово окупована територія, графіка немає</string>
   <string name="got_group">%1$s, черга %2$s</string>
+  <string name="ask_street">Вулиця</string>
+  <string name="ask_branch">Дільниця або район</string>
+  <string name="h_branch">Назва дільниці</string>
+  <string name="h_city">Наприклад: Дніпро</string>
+  <string name="h_street">Наприклад: Хрещатик</string>
+  <string name="h_house">Наприклад: 22</string>
+  <string name="type_more">Пишіть назву, підказки з’являться самі (від %1$d літер)</string>
+  <string name="looking">Шукаю…</string>
+  <string name="tap_one">Виберіть зі списку:</string>
+  <string name="no_address">Нічого не знайдено. Перевірте назву, вона має бути українською</string>
+  <string name="no_house">Такого номера в довіднику немає. Можна вибрати чергу самому</string>
 </resources>
