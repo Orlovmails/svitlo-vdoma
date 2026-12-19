@@ -13,7 +13,7 @@ import java.util.TreeMap;
 /** The outage schedule of the group that was chosen. The last one is kept, so it also works while the site doesn't answer. */
 final class Plan {
     /** The site isn't asked more often than this, nor after a failure than [RETRY]. */
-    private static final long FRESH = 180_000, RETRY = 60_000, REGROUP = 86_400_000;
+    private static final long FRESH = 180_000, RETRY = 60_000, REGROUP = 86_400_000, SPARE = 3 * 3_600_000L;
 
     private final Context c;
     private final Store s;
@@ -28,11 +28,11 @@ final class Plan {
     /** [path] leads to the address in the operator's directory, empty when the group was picked from the list; [place] is how to show it. */
     static void set(Store s, String operator, List<String> path, String place, String group) {
         s.p.edit().putString("op", operator).putString("path", android.text.TextUtils.join("|", path)).putString("place", place).putString("group", group)
-            .putLong("groupAt", System.currentTimeMillis()).remove("days").remove("daysAt").commit();
+            .putLong("groupAt", System.currentTimeMillis()).remove("days").remove("daysAt").remove("said").remove("moved").remove("mainAt").commit();
     }
 
     static void clear(Store s) {
-        s.p.edit().remove("op").remove("path").remove("place").remove("group").remove("groupAt").remove("days").remove("daysAt").commit();
+        s.p.edit().remove("op").remove("path").remove("place").remove("group").remove("groupAt").remove("days").remove("daysAt").remove("said").remove("moved").remove("mainAt").commit();
     }
 
     /** Before 2.0 there was only Kyiv. */
@@ -62,7 +62,7 @@ final class Plan {
                 if (!same(op, path, group)) return;
                 if (!g.isEmpty() && !g.equals(group)) {
                     s.log(now, c.getString(R.string.log_group, group, g));
-                    s.p.edit().putString("group", g).remove("days").commit();
+                    s.p.edit().putString("group", g).putString("moved", c.getString(R.string.log_group, group, g)).remove("days").commit();
                     group = g;
                 }
                 s.p.edit().putLong("groupAt", now).commit();
@@ -73,12 +73,49 @@ final class Plan {
             // Another one may have been chosen meanwhile.
             if (!same(op, path, group)) return;
             List<PlanCore.Day> fresh = days == null ? new ArrayList<>() : new ArrayList<>(days.values());
-            s.p.edit().putString("days", PlanCore.encode(PlanCore.merge(days(s), fresh, now))).putLong("daysAt", now).commit();
+            List<PlanCore.Day> had = days(s);
+            if (!out.spare) s.p.edit().putLong("mainAt", now).commit();
+            else if (Math.abs(now - s.p.getLong("mainAt", 0)) < SPARE) {
+                // The spare source can lag behind, so for a while it only adds days: an old version must not look like a change.
+                for (int i = fresh.size() - 1; i >= 0; i--) if (PlanCore.day(had, fresh.get(i).from) != null) fresh.remove(i);
+                if (fresh.isEmpty()) return;
+            }
+            s.p.edit().putString("days", PlanCore.encode(PlanCore.merge(had, fresh, now))).putLong("daysAt", now).commit();
         } catch (IOException | RuntimeException e) { android.util.Log.w("PowerWatch", "schedule: " + e); }
     }
 
     private boolean same(String op, String path, String group) {
         return op.equals(s.p.getString("op", "")) && path.equals(s.p.getString("path", "")) && group.equals(group(s));
+    }
+
+    /**
+     * How to begin the message about a new day or a change in the schedule, or null when there is nothing new. Each is returned once.
+     * What there was when the schedule was chosen isn't news, only tomorrow is.
+     */
+    synchronized String news() {
+        List<PlanCore.Day> days = days(s);
+        if (!set(s) || days.isEmpty()) return null;
+        long now = System.currentTimeMillis();
+        String moved = s.p.getString("moved", "");
+        List<PlanCore.Day> said;
+        if (s.p.contains("said")) said = PlanCore.decode(s.p.getString("said", ""));
+        else {
+            PlanCore.Day today = PlanCore.day(days, now);
+            said = today == null ? new ArrayList<>() : PlanCore.near(java.util.Collections.singletonList(today), now);
+        }
+        PlanCore.News n = PlanCore.news(days, said, now);
+        List<PlanCore.Day> near = PlanCore.near(days, now);
+        boolean first = !s.p.contains("said"), tell = n != PlanCore.News.NONE || !moved.isEmpty() && !near.isEmpty();
+        if (first || tell) s.p.edit().putString("said", PlanCore.encode(PlanCore.merge(said, near, now))).commit();
+        if (!tell) return null;
+        s.p.edit().remove("moved").commit();
+        if (!moved.isEmpty()) return moved;
+        switch (n) {
+            case EMERGENCY: return c.getString(R.string.news_emergency);
+            case OVER: return c.getString(R.string.news_over);
+            case CHANGED: return c.getString(R.string.news_changed);
+            default: return "";
+        }
     }
 
     /** The line for the message about the light going out or coming back at [at], or null. */

@@ -132,4 +132,7 @@
   <string name="tap_one">Виберіть зі списку:</string>
   <string name="no_address">Нічого не знайдено. Перевірте назву, вона має бути українською</string>
   <string name="no_house">Такого номера в довіднику немає. Можна вибрати чергу самому</string>
+  <string name="news_changed">⚠️ Графік змінився</string>
+  <string name="news_emergency">🚨 Діють аварійні відключення</string>
+  <string name="news_over">✅ Аварійні відключення скасовано, графік знову діє</string>
 </resources>

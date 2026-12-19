@@ -86,6 +86,8 @@ final class Sources {
     // ---- What a source says: days by group.
 
     static final class Out {
+        /** Read from another place than usual, which may lag behind. */
+        boolean spare;
         final Map<String, TreeMap<String, PlanCore.Day>> groups = new TreeMap<>();
         void put(String group, String date, PlanCore.Day d) {
             TreeMap<String, PlanCore.Day> m = groups.get(group);
@@ -232,16 +234,18 @@ final class Sources {
         catch (IOException | RuntimeException e) {
             try {
                 switch (operator) {
-                    case "dtek-kem": return mirror("kyiv", now, w);
-                    case "dtek-dnem": return mirror("dnipro", now, w);
-                    case "dtek-oem": return mirror("odesa", now, w);
-                    case "kirovohrad-oe": return kirovohrad(w.get("https://t.me/s/SvitloOleksandriyskohoRaionu", null));
+                    case "dtek-kem": return spare(mirror("kyiv", now, w));
+                    case "dtek-dnem": return spare(mirror("dnipro", now, w));
+                    case "dtek-oem": return spare(mirror("odesa", now, w));
+                    case "kirovohrad-oe": return spare(kirovohrad(w.get("https://t.me/s/SvitloOleksandriyskohoRaionu", null)));
                     default: break;
                 }
             } catch (IOException | RuntimeException second) { /* the first reason is the one to tell */ }
             throw e instanceof IOException ? (IOException) e : new IOException(e.toString());
         }
     }
+
+    private static Out spare(Out o) { o.spare = true; return o; }
 
     private static Out source(String operator, String group, String path, long now, Web w) throws IOException {
         String today = date(now);

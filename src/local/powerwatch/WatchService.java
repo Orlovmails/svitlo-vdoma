@@ -230,15 +230,22 @@ public class WatchService extends Service {
 
     private void send() {
         for (JSONObject o; store.ready() && (o = store.firstQueued()) != null; ) {
+            boolean schedule = o.optBoolean("plan");
             String text = o.optString("text");
+            if (schedule) {
+                String sum = plan.summary().replace("\n", "\n\n");
+                // The schedule has been given up meanwhile.
+                if (sum.isEmpty()) { store.dequeue(o); continue; }
+                text = text.isEmpty() ? sum : text + "\n\n" + sum;
+            }
             if (o.has("event")) {
                 refreshPlan();
                 String line = plan.line(o.optBoolean("lost"), o.optLong("event"));
                 if (line != null) text += "\n" + line;
             }
-            if (System.currentTimeMillis() - o.optLong("at") > 180_000) text += "\n" + getString(R.string.msg_late);
+            if (!schedule && System.currentTimeMillis() - o.optLong("at") > 180_000) text += "\n" + getString(R.string.msg_late);
             try {
-                Telegram.send(this, store, text);
+                Telegram.send(this, store, text, schedule);
                 store.dequeue(o);
                 sendError = ""; backoff = 15;
             } catch (Telegram.Failed | RuntimeException e) {
@@ -252,7 +259,12 @@ public class WatchService extends Service {
     }
 
     private void refreshPlan() {
-        try { plan.refresh(); } catch (RuntimeException e) { android.util.Log.w("PowerWatch", "schedule", e); }
+        try {
+            plan.refresh();
+            // In a pause the news waits for its end.
+            String head = store.ready() && store.pause() == 0 ? plan.news() : null;
+            if (head != null) { store.enqueuePlan(head); sendSoon(0); }
+        } catch (RuntimeException e) { android.util.Log.w("PowerWatch", "schedule", e); }
     }
 
     String plan() { return plan.summary(); }

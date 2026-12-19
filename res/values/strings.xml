@@ -132,4 +132,7 @@
   <string name="ask_street">Улица</string>
   <string name="ask_city">Населённый пункт</string>
   <string name="no_house">Такого номера в справочнике нет. Можно выбрать очередь самому</string>
+  <string name="news_changed">⚠️ График изменился</string>
+  <string name="news_emergency">🚨 Действуют аварийные отключения</string>
+  <string name="news_over">✅ Аварийные отключения отменены, график снова действует</string>
 </resources>

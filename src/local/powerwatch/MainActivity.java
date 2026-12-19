@@ -390,8 +390,8 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             try {
                 boolean viaSim = sim;
-                if (sim) Telegram.sendOverMobile(this, store, getString(R.string.msg_test_sim));
-                else viaSim = Telegram.send(this, store, getString(R.string.msg_test));
+                if (sim) Telegram.sendOverMobile(this, store, getString(R.string.msg_test_sim), false);
+                else viaSim = Telegram.send(this, store, getString(R.string.msg_test), false);
                 int said = viaSim ? R.string.sent_sim : R.string.sent;
                 say(getString(said));
             } catch (Telegram.Failed e) { fail(e); }

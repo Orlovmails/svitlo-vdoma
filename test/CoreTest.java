@@ -153,6 +153,33 @@ public class CoreTest {
         is("EMERGENCY", l(f, true, "2026-12-19", 800));
         is(23 * 3_600_000L, PlanCore.at("2026-03-29", 1440) - PlanCore.at("2026-03-29", 0));
         is("0 1 1 2 2 2 0 1 2", PlanCore.plural(1) + " " + PlanCore.plural(2) + " " + PlanCore.plural(4) + " " + PlanCore.plural(5) + " " + PlanCore.plural(11) + " " + PlanCore.plural(12) + " " + PlanCore.plural(21) + " " + PlanCore.plural(22) + " " + PlanCore.plural(20));
+        // The next outage: for how long, unless it lasts into a day that isn't published.
+        p.clear(); p.add(day("2026-12-19", 210, 450, 870, 1110, 1410, 1440));
+        is("NEXT 14:30 240", l(p, false, "2026-12-19", 600)); is("NEXT 23:30 0", l(p, false, "2026-12-19", 1125));
+        p.add(day("2026-12-20", 0, 180)); is("NEXT 23:30 210", l(p, false, "2026-12-19", 1125));
+        // News: a new day, changed hours, emergency outages and their end, each once.
+        long d19 = PlanCore.at("2026-12-19", 0), d20 = PlanCore.at("2026-12-20", 0), noon = PlanCore.at("2026-12-19", 720);
+        is(d19, PlanCore.midnight(noon)); is(d19, PlanCore.midnight(d19)); is(d19, PlanCore.midnight(d20 - 1));
+        PlanCore.Day today = p.get(0), d2 = p.get(1), off19 = new PlanCore.Day(d19, d20, false, true), odd19 = new PlanCore.Day(d19, d20, false, false);
+        java.util.List<PlanCore.Day> one = java.util.Arrays.asList(today), none = new java.util.ArrayList<>();
+        is("NEW", PlanCore.news(p, one, noon)); is("NONE", PlanCore.news(p, p, noon)); is("NONE", PlanCore.news(one, one, noon)); is("NONE", PlanCore.news(none, none, noon));
+        // Tomorrow has become today; it came out only after midnight; the light isn't cut at all.
+        is("NONE", PlanCore.news(p, p, d20 + 600_000)); is("NEW", PlanCore.news(p, one, d20 + 600_000)); is("NEW", PlanCore.news(java.util.Arrays.asList(today, day("2026-12-20")), one, noon));
+        is("CHANGED", PlanCore.news(java.util.Arrays.asList(day("2026-12-19", 210, 450, 870, 1140, 1410, 1440), d2), p, noon));
+        is("CHANGED", PlanCore.news(java.util.Arrays.asList(today, day("2026-12-20")), p, noon));
+        // Only passed hours differ, or the same ones are cut in two.
+        is("NONE", PlanCore.news(java.util.Arrays.asList(day("2026-12-19", 870, 1110, 1410, 1440), d2), p, noon));
+        is("NONE", PlanCore.news(java.util.Arrays.asList(day("2026-12-19", 210, 450, 870, 1000, 1000, 1110, 1410, 1440), d2), p, noon));
+        is("CHANGED", PlanCore.news(java.util.Arrays.asList(day("2026-12-19", 870, 1000, 1010, 1110, 1410, 1440)), p, noon));
+        is("EMERGENCY", PlanCore.news(java.util.Arrays.asList(off19), one, noon)); is("NONE", PlanCore.news(java.util.Arrays.asList(off19), java.util.Arrays.asList(off19), noon));
+        is("OVER", PlanCore.news(one, java.util.Arrays.asList(off19), noon)); is("EMERGENCY", PlanCore.news(java.util.Arrays.asList(off19, d2), one, noon));
+        // What can't be read is no news, and what was told before it still counts.
+        is("NONE", PlanCore.news(java.util.Arrays.asList(odd19), one, noon)); is("NONE", PlanCore.news(one, PlanCore.merge(one, PlanCore.near(java.util.Arrays.asList(odd19), noon), noon), noon));
+        // The days when the clock changes have 23 and 25 hours.
+        for (String[] x : new String[][] {{"2026-03-28", "2026-03-29"}, {"2026-03-29", "2026-03-30"}, {"2026-10-24", "2026-10-25"}, {"2026-10-25", "2026-10-26"}}) {
+            p.clear(); p.add(day(x[0])); p.add(day(x[1]));
+            for (int at : new int[] {0, 5, 720, 1439}) is(2, PlanCore.near(p, PlanCore.at(x[0], at)).size());
+        }
         // Addresses.
         is("вул. Хрещатик|пров. Хрещатик|вул. Хрещатик Нижній", pick("вулиця хрещатик", "вул. Хрещатик Нижній", "вул. Хрещатик", "пров. Хрещатик"));
         is("пл. Спортивна|вул. Нова Спортивна", pick("спортивна площа", "вул. Нова Спортивна", "пл. Спортивна")); is("пл. Спортивна", pick("спорт", "вул. Нова", "пл. Спортивна"));

@@ -62,6 +62,19 @@ final class Store {
         try { add("queue", item(System.currentTimeMillis(), text).put("lost", lost).put("event", at), QUEUE_MAX); }
         catch (JSONException e) { throw new IllegalStateException(e); }
     }
+    /** A silent message with the schedule as it is when it goes out, after [head]. One that still waits is replaced. */
+    void enqueuePlan(String head) {
+        synchronized (LISTS) {
+            JSONArray old = list("queue"), now = new JSONArray();
+            for (int i = 0; i < old.length(); i++) {
+                if (!old.optJSONObject(i).optBoolean("plan")) now.put(old.opt(i));
+                else if (head.isEmpty()) head = old.optJSONObject(i).optString("text");
+            }
+            p.edit().putString("queue", now.toString()).commit();
+            try { add("queue", item(System.currentTimeMillis(), head).put("plan", true), QUEUE_MAX); }
+            catch (JSONException e) { throw new IllegalStateException(e); }
+        }
+    }
     int queued() { return list("queue").length(); }
     JSONObject firstQueued() { return list("queue").optJSONObject(0); }
 

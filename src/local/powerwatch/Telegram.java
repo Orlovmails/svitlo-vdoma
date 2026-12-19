@@ -26,14 +26,14 @@ final class Telegram {
     }
 
     /** Sends over the current network, then over the SIM card if that is allowed. Returns whether it took the SIM card. */
-    static boolean send(Context c, Store s, String text) throws Failed {
-        try { call(null, s.token(), "sendMessage", body(s, text)); return false; }
+    static boolean send(Context c, Store s, String text, boolean silent) throws Failed {
+        try { call(null, s.token(), "sendMessage", body(s, text, silent)); return false; }
         catch (Failed e) { if (e.answered || !s.mobile()) throw e; }
-        sendOverMobile(c, s, text);
+        sendOverMobile(c, s, text, silent);
         return true;
     }
 
-    static void sendOverMobile(Context c, Store s, String text) throws Failed {
+    static void sendOverMobile(Context c, Store s, String text, boolean silent) throws Failed {
         ConnectivityManager m = (ConnectivityManager) c.getSystemService(Context.CONNECTIVITY_SERVICE);
         AtomicReference<Network> got = new AtomicReference<>();
         CountDownLatch up = new CountDownLatch(1);
@@ -44,13 +44,13 @@ final class Telegram {
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build(), cb);
         try {
             if (!up.await(30, TimeUnit.SECONDS)) throw new Failed(c.getString(R.string.no_mobile), false);
-            call(got.get(), s.token(), "sendMessage", body(s, text));
+            call(got.get(), s.token(), "sendMessage", body(s, text, silent));
         } catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new Failed("stopped", false); }
         finally { m.unregisterNetworkCallback(cb); }
     }
 
-    private static String body(Store s, String text) {
-        try { return "chat_id=" + URLEncoder.encode(s.chat(), "UTF-8") + "&text=" + URLEncoder.encode(text, "UTF-8"); }
+    private static String body(Store s, String text, boolean silent) {
+        try { return "chat_id=" + URLEncoder.encode(s.chat(), "UTF-8") + "&text=" + URLEncoder.encode(text, "UTF-8") + (silent ? "&disable_notification=true" : ""); }
         catch (IOException e) { throw new IllegalStateException(e); }
     }
 

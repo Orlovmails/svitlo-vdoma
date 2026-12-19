@@ -61,6 +61,54 @@ final class PlanCore {
         return null;
     }
 
+    /** The midnight that began the day of [at]. */
+    static long midnight(long at) {
+        Calendar c = Calendar.getInstance(KYIV, Locale.US);
+        c.setTimeInMillis(at);
+        c.set(Calendar.HOUR_OF_DAY, 0); c.set(Calendar.MINUTE, 0); c.set(Calendar.SECOND, 0); c.set(Calendar.MILLISECOND, 0);
+        return c.getTimeInMillis();
+    }
+
+    /** What happened to the schedule of today or tomorrow, the most important last. */
+    enum News { NONE, NEW, CHANGED, OVER, EMERGENCY }
+
+    /** [days] against [said], what was told last. A day that can't be read is no news, nor are hours that have passed. */
+    static News news(List<Day> days, List<Day> said, long now) {
+        News n = News.NONE;
+        for (Day d : near(days, now)) {
+            Day was = day(said, d.from);
+            News x = was == null ? d.emergency ? News.EMERGENCY : News.NEW
+                : d.emergency != was.emergency ? d.emergency ? News.EMERGENCY : News.OVER
+                : left(d, now).equals(left(was, now)) ? News.NONE : News.CHANGED;
+            if (x.compareTo(n) > 0) n = x;
+        }
+        return n;
+    }
+
+    /** Today and tomorrow, those of them with something to tell: the hours or emergency outages. */
+    static List<Day> near(List<Day> days, long now) {
+        List<Day> l = new ArrayList<>();
+        long today = midnight(now);
+        for (long from : new long[] {today, midnight(today + 36 * 3_600_000L)}) {
+            Day d = day(days, from);
+            if (d != null && (d.known || d.emergency)) l.add(d);
+        }
+        return l;
+    }
+
+    /** The outages after [now], however they are cut. */
+    private static String left(Day d, long now) {
+        StringBuilder b = new StringBuilder();
+        long end = 0;
+        for (long[] o : d.off) {
+            if (o[1] <= now) continue;
+            long from = Math.max(o[0], now);
+            if (from != end) b.append(end).append(' ').append(from).append('-');
+            end = o[1];
+        }
+        return b.append(end).toString();
+    }
+
     /** Until when the schedule is known without a gap, counting from [at]; 0 when it isn't known even then. */
     static long horizon(List<Day> days, long at) {
         long end = 0;
