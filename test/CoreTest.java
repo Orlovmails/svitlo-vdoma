@@ -9,7 +9,40 @@ public class CoreTest {
     static void is(Object want, Object got) { n++; if (!String.valueOf(want).equals(String.valueOf(got))) throw new AssertionError("want " + want + ", got " + got); }
     static String s(Event e) { return e == null ? "null" : e.kind + "@" + e.at / 1000; }
 
-    public static void main(String[] a) {
+    static PlanCore.Day day(String date, int... off) {
+        PlanCore.Day d = new PlanCore.Day(PlanCore.at(date, 0), PlanCore.at(date, 1440), true, false);
+        for (int i = 0; i < off.length; i += 2) d.off.add(new long[] {PlanCore.at(date, off[i]), PlanCore.at(date, off[i + 1])});
+        return d;
+    }
+    /** What is said, the hour and for how many minutes. */
+    static String l(java.util.List<PlanCore.Day> days, boolean lost, String date, int minute) {
+        PlanCore.Line l = PlanCore.line(days, lost, PlanCore.at(date, minute));
+        if (l == null) return "null";
+        java.text.SimpleDateFormat f = new java.text.SimpleDateFormat("HH:mm");
+        f.setTimeZone(PlanCore.KYIV);
+        return l.at == 0 ? "" + l.say : l.say + " " + f.format(l.at) + " " + l.lasts / 60_000;
+    }
+    /** A group's days: minutes of the outages, or ? for an unknown day. */
+    static String g(Sources.Out o, String group) {
+        StringBuilder b = new StringBuilder();
+        java.util.Map<String, PlanCore.Day> m = o.groups.get(group);
+        if (m == null) return "none";
+        for (java.util.Map.Entry<String, PlanCore.Day> e : m.entrySet()) {
+            b.append(b.length() == 0 ? "" : "; ").append(e.getKey().substring(5)).append(e.getValue().known ? "" : e.getValue().emergency ? " !" : " ?");
+            for (long[] x : e.getValue().off) b.append(' ').append((x[0] - e.getValue().from) / 60_000).append('-').append((x[1] - e.getValue().from) / 60_000);
+        }
+        return b.toString();
+    }
+    static Sources.Out t(String date, String text) { Sources.Out o = new Sources.Out(); o.putAll(date, Sources.groupText(date, text, true)); return o; }
+    static String pick(String query, String... names) {
+        java.util.List<Places.Choice> l = new java.util.ArrayList<>();
+        for (String n : names) l.add(new Places.Choice(n, n));
+        StringBuilder b = new StringBuilder();
+        for (Places.Choice c : Places.pick(l, query)) b.append(b.length() == 0 ? "" : "|").append(c.name);
+        return b.toString();
+    }
+
+    public static void main(String[] a) throws java.io.IOException {
         // An outage by the charger; what the plug says changes nothing.
         for (Boolean p : new Boolean[] {null, false, true}) {
             Core c = new Core(true);
@@ -87,6 +120,84 @@ public class CoreTest {
         is(null, Core.cleanHost("-f 1.1.1.1")); is(null, Core.cleanHost("a;reboot")); is(null, Core.cleanHost(""));
         is(true, Core.validToken("123456789:AAabcdefghijklmnopqrstuvwxyz_-12345"));
         is(false, Core.validToken("123/../x:AAabcdefghijklmnopqrstuvwxyz"));
+        // The schedule: two days, an outage across midnight, the day after isn't published.
+        java.util.List<PlanCore.Day> p = new java.util.ArrayList<>();
+        p.add(day("2026-12-19", 210, 450, 720, 1140, 1410, 1440));
+        is("RETURNS 19:00 270", l(p, true, "2026-12-19", 828));
+        is("NEXT 23:30 0", l(p, false, "2026-12-19", 1145));
+        is("RETURNS_OPEN 00:00 0", l(p, true, "2026-12-19", 1415));
+        is("null", l(p, true, "2026-12-20", 10));
+        p.add(day("2026-12-20", 0, 180, 600, 840));
+        is("RETURNS 03:00 420", l(p, true, "2026-12-19", 1415));
+        is("RETURNS 03:00 420", l(p, true, "2026-12-20", 10));
+        is("NEXT 23:30 210", l(p, false, "2026-12-19", 1145));
+        is("NEXT 12:00 420", l(p, false, "2026-12-19", 452));
+        is("NEXT 23:30 210", l(p, false, "2026-12-19", 1100));
+        is("RETURNS 14:00 0", l(p, true, "2026-12-20", 700));
+        is("NO_MORE 00:00 0", l(p, false, "2026-12-20", 850));
+        // Up to an hour early is still the planned one; more isn't.
+        is("RETURNS 19:00 270", l(p, true, "2026-12-19", 660));
+        is("UNPLANNED", l(p, true, "2026-12-19", 659));
+        is("UNPLANNED", l(p, true, "2026-12-20", 900));
+        is(PlanCore.encode(p), PlanCore.encode(PlanCore.decode(PlanCore.encode(p))));
+        is(false, PlanCore.encode(p).contains("\n")); is(PlanCore.encode(p), PlanCore.encode(PlanCore.decode(PlanCore.encode(p).replace(";", "\n") + "    ")));
+        is(0, PlanCore.decode("rubbish").size()); is(0, PlanCore.decode("").size());
+        // A changed day replaces the old one, one that is missing stays, old ones go.
+        java.util.List<PlanCore.Day> f = new java.util.ArrayList<>();
+        f.add(day("2026-12-19", 720, 1080));
+        java.util.List<PlanCore.Day> m = PlanCore.merge(p, f, PlanCore.at("2026-12-19", 800));
+        is(2, m.size()); is("RETURNS 18:00 360", l(m, true, "2026-12-19", 828));
+        is(1, PlanCore.merge(p, new java.util.ArrayList<>(), PlanCore.at("2026-12-21", 1)).size());
+        // Emergency outages replace the hours.
+        f.clear(); f.add(new PlanCore.Day(PlanCore.at("2026-12-19", 0), PlanCore.at("2026-12-19", 1440), false, true));
+        is("EMERGENCY", l(f, true, "2026-12-19", 800));
+        is(23 * 3_600_000L, PlanCore.at("2026-03-29", 1440) - PlanCore.at("2026-03-29", 0));
+        is("0 1 1 2 2 2 0 1 2", PlanCore.plural(1) + " " + PlanCore.plural(2) + " " + PlanCore.plural(4) + " " + PlanCore.plural(5) + " " + PlanCore.plural(11) + " " + PlanCore.plural(12) + " " + PlanCore.plural(21) + " " + PlanCore.plural(22) + " " + PlanCore.plural(20));
+        // Addresses.
+        is("вул. Хрещатик|пров. Хрещатик", pick("вулиця хрещатик", "вул. Хрещатик", "пров. Хрещатик", "вул. Хрещатик Нижній"));
+        is("2|10|10-А", pick("", "10", "10-А", "2")); is("10-А", pick("10 а", "10", "10-А", "110а")); is("м. Нова (Стара громада)", pick("Нова", "м. Нова (Стара громада)", "Новаківка"));
+        is("", pick("Садова", "Паркова")); is("Садова", Places.bare("вул. Садова")); is("Мельника", Places.longest("вул. Андрія Мельника"));
+        is("MS8yLzPQkA==", Places.base64("1/2/3А")); is("0YQ=", Places.base64("ф")); is("YWJj", Places.base64("abc")); is("YWJjZA==", Places.base64("abcd"));
+        for (Sources.Region r : Sources.REGIONS) for (String o : r.operators) is(o, Sources.operator(o).id);
+        // Dates, also across a new year and a clock change.
+        is("2026-12-31", Sources.findDay("графік на 31 грудня", "2027-01-01")); is("2027-01-01", Sources.findDay("на 1 січня", "2026-12-31")); is("", Sources.findDay("на завтра", "2026-12-31"));
+        is("", Sources.date("2026", "2", "30")); is("2026-03-29", Sources.tomorrow("2026-03-28")); is("2026-10-26", Sources.tomorrow("2026-10-25"));
+        is(PlanCore.at("2026-12-19", 0), Sources.iso("2026-12-18T22:00:00.000000Z")); is(PlanCore.at("2026-12-19", 720), Sources.iso("2026-12-19T12:00:00+02:00"));
+        is(PlanCore.at("2026-12-19", 720), Sources.iso("2026-12-19 12:00:00")); is(0L, Sources.iso("later"));
+        // Hours as text.
+        Sources.Out o = t("2026-12-19", "Група 1.1. Електроенергії немає з 20:00 до 22:30.\nГрупа 1.2. Електроенергія є.\n2.1 07:00-10:30; 17.30 \u2013 21.00\n2.2: 21:00-02:00\n3.1 з 8 ранку\n3.2 10:00-12:00, 15:00");
+        is("12-19 1200-1350", g(o, "1.1")); is("12-19", g(o, "1.2")); is("12-19 420-630 1050-1260", g(o, "2.1")); is("12-19 1260-1560", g(o, "2.2"));
+        is("12-19 ?", g(o, "3.1")); is("12-19 ?", g(o, "3.2")); is("none", g(o, "4.1"));
+        // JSON, and what YASNO says.
+        is("{a=[1, -2.5, true, null, x\u0456\n], b={}}", Json.parse(" {\"a\": [1, -2.5, true, null, \"x\\u0456\\n\"], \"b\": {}} "));
+        is("[{b=1}]", Json.parse("[{\"a\": {\"b\": 2}, \"b\": 1}]", java.util.Collections.singleton("b")));
+        for (String bad : new String[] {"", "{", "[1,]", "{\"a\" 1}", "[1] 2", "\"x"}) try { Json.parse(bad); throw new AssertionError(bad); } catch (java.io.IOException e) { n++; }
+        o = Sources.yasno("{\"4.1\": {\"today\": {\"date\": \"2026-12-19T00:00:00+02:00\", \"status\": \"ScheduleApplies\", \"slots\": [{\"start\": 0, \"end\": 210, \"type\": \"NotPlanned\"},"
+            + "{\"start\": 210, \"end\": 450, \"type\": \"Definite\"}, {\"start\": 450, \"end\": 480, \"type\": \"Possible\"}]}, \"tomorrow\": {\"date\": \"2026-12-20T00:00:00+02:00\", \"status\": \"WaitingForSchedule\"}},"
+            + "\"5.1\": {\"today\": {\"date\": \"2026-12-19T00:00:00+02:00\", \"status\": \"EmergencyShutdowns\", \"slots\": []}}}");
+        is("12-19 210-450", g(o, "4.1")); is("12-19 !", g(o, "5.1"));
+        StringBuilder h = new StringBuilder();
+        for (int i = 1; i <= 24; i++) h.append(i > 1 ? "," : "").append('"').append(i).append("\":\"").append(i == 5 ? "no" : i == 6 ? "first" : i == 8 ? "second" : i == 9 ? "maybe" : "yes").append('"');
+        o = Sources.dtekPage("<script>DisconSchedule.fact = {\"data\":{\"" + PlanCore.at("2026-12-19", 0) / 1000 + "\":{\"GPV1.1\":{" + h + "},\"GPV1.2\":{\"1\":\"yes\"}}}};</script>");
+        is("12-19 240-330 450-480", g(o, "1.1")); is("12-19 ?", g(o, "1.2"));
+        // Pages.
+        StringBuilder head = new StringBuilder("<tr><td>Дата</td>"), row = new StringBuilder("<tr><td>19.12.2026</td>"), next = new StringBuilder("<tr><td>20.12.2026</td>");
+        for (int i = 0; i < 12; i++) {
+            head.append("<td>").append(Sources.SIX[i]).append("</td>"); next.append("<td>Очікується</td>");
+            row.append(i == 0 ? "<td>08:00 - 12:00<br>16:00&nbsp;- 20:00</td>" : i == 1 ? "<td>?</td>" : "<td>-</td>");
+        }
+        o = Sources.rivne("<div id=fetched-data-container><table>" + head + row + next + "</table></div>");
+        is("12-19 480-720 960-1200", g(o, "1.1")); is("12-19 ?", g(o, "1.2")); is("12-19", g(o, "6.2"));
+        String post = "<section class=\"tgme_channel_history\"><div class=\"tgme_widget_message\" data-post=\"x/%d\"><div class=\"tgme_widget_message_text\">%s</div><time datetime=\"2026-12-18T18:00:00+00:00\"></time></div></section>";
+        o = Sources.kirovohrad(String.format(post, 7, "За розпорядженням НЕК «Укренерго» 19.12.2026 буде застосовано<br>Черга 1.1: 08-10, 22:30-24:00<br>Черга 1.2: -<br>Черга 2.1: вранці"));
+        is("12-19 480-600 1350-1440", g(o, "1.1")); is("12-19", g(o, "1.2")); is("12-19 ?", g(o, "2.1")); is("12-19", g(o, "2.2"));
+        o = Sources.kharkiv(String.format(post, 8, "Графік погодинних відключень на 19 грудня<br>1.1 08:00-10:00"), "2026-12-19");
+        is("12-19 480-600", g(o, "1.1")); is("none", g(o, "1.2"));
+        o = new Sources.Out();
+        o.putAll("2026-12-19", Sources.khmelnytskyiPost("<div class=post><p>Години відсутності електропостачання</p><p>підчерга 1.1 \u2013 з 1</p><hr></div>".replace("з 1", "02:00 \u2013 04:00; 08:00 \u2013 24:00.") , "2026-12-19"));
+        is("12-19 120-240 480-1440", g(o, "1.1")); is("12-19", g(o, "1.2"));
+        o = new Sources.Out(); Sources.poltava("", "2026-12-20", o); is(0, o.groups.size());
+        try { Sources.poltava("<p>Технічні роботи</p>", "2026-12-20", o); throw new AssertionError(); } catch (java.io.IOException e) { n++; }
         System.out.println("CoreTest: " + n + " checks passed");
     }
 }

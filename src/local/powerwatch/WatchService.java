@@ -26,15 +26,17 @@ import org.json.JSONObject;
 
 /** Watches the charger and the smart plug all the time, and sends what happened. */
 public class WatchService extends Service {
-    private static final int EVERY_S = 10;
+    private static final int EVERY_S = 10, PLAN_EVERY_S = 600;
     static volatile WatchService current;
 
     private final ScheduledExecutorService watcher = Executors.newSingleThreadScheduledExecutor();
     private final ScheduledExecutorService sender = Executors.newSingleThreadScheduledExecutor();
+    private final ScheduledExecutorService planner = Executors.newSingleThreadScheduledExecutor();
     private ScheduledFuture<?> nextSend;
     private PowerManager.WakeLock lock;
     private WifiKeeper wifi;
     private Store store;
+    private Plan plan;
     private Core core;
     private String boot;
     // Set by the receiver at the very moment; read by the watcher.
@@ -72,6 +74,7 @@ public class WatchService extends Service {
 
     @Override public void onCreate() {
         store = new Store(this);
+        plan = new Plan(this, store);
         boot = Store.bootId();
         boolean sameBoot = boot.equals(store.p.getString("boot", "")), was = store.p.getBoolean("charger", true);
         armed = store.p.contains("on");
@@ -95,6 +98,7 @@ public class WatchService extends Service {
             try { tick(); } catch (RuntimeException e) { android.util.Log.w("PowerWatch", "tick", e); }
             try { keepWifi(); } catch (RuntimeException e) { android.util.Log.w("PowerWatch", "wifi", e); }
         }, 1, EVERY_S, TimeUnit.SECONDS);
+        planner.scheduleWithFixedDelay(this::refreshPlan, 5, PLAN_EVERY_S, TimeUnit.SECONDS);
         sendSoon(5);
     }
 
@@ -106,6 +110,7 @@ public class WatchService extends Service {
         unregisterReceiver(events);
         watcher.shutdownNow();
         sender.shutdownNow();
+        planner.shutdownNow();
         wifi.stop();
         lock.release();
     }
@@ -193,7 +198,7 @@ public class WatchService extends Service {
         }
         seenBefore = 0; approxBack = false;
         store.log(at, text);
-        tell(text);
+        if (store.ready()) { store.enqueue(text, e.kind == Core.Kind.LOST, at); sendSoon(0); }
         save();
     }
 
@@ -226,6 +231,11 @@ public class WatchService extends Service {
     private void send() {
         for (JSONObject o; store.ready() && (o = store.firstQueued()) != null; ) {
             String text = o.optString("text");
+            if (o.has("event")) {
+                refreshPlan();
+                String line = plan.line(o.optBoolean("lost"), o.optLong("event"));
+                if (line != null) text += "\n" + line;
+            }
             if (System.currentTimeMillis() - o.optLong("at") > 180_000) text += "\n" + getString(R.string.msg_late);
             try {
                 Telegram.send(this, store, text);
@@ -241,10 +251,17 @@ public class WatchService extends Service {
         show();
     }
 
+    private void refreshPlan() {
+        try { plan.refresh(); } catch (RuntimeException e) { android.util.Log.w("PowerWatch", "schedule", e); }
+    }
+
+    String plan() { return plan.summary(); }
+
     /** The settings changed. */
     void recheck() {
         ask = true; plug = null;
         sendSoon(0);
+        if (!planner.isShutdown()) planner.execute(this::refreshPlan);
     }
 
     /** Stops reporting until then (see Store.pause), or goes on when 0. */

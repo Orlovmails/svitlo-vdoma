@@ -74,7 +74,7 @@ final class Telegram {
         finally { if (h != null) h.disconnect(); }
     }
 
-    private static String read(InputStream in) throws IOException {
+    static String read(InputStream in) throws IOException {
         if (in == null) return "";
         ByteArrayOutputStream o = new ByteArrayOutputStream();
         byte[] b = new byte[4096];

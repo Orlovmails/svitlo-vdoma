@@ -57,6 +57,11 @@ final class Store {
     JSONArray log() { return list("log"); }
 
     void enqueue(String text) { add("queue", item(System.currentTimeMillis(), text), QUEUE_MAX); }
+    /** [lost] and [at] are for the line about the schedule, which is written when the message goes out. */
+    void enqueue(String text, boolean lost, long at) {
+        try { add("queue", item(System.currentTimeMillis(), text).put("lost", lost).put("event", at), QUEUE_MAX); }
+        catch (JSONException e) { throw new IllegalStateException(e); }
+    }
     int queued() { return list("queue").length(); }
     JSONObject firstQueued() { return list("queue").optJSONObject(0); }
 

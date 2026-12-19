@@ -35,7 +35,7 @@ public class MainActivity extends Activity {
     private final Handler handler = new Handler();
     private Store store;
     private LinearLayout box;
-    private TextView state, detail, log;
+    private TextView state, detail, plan, log;
     private EditText token, chat, plug;
     private CheckBox mobile, keepWifi;
     private Button pause, background;
@@ -57,11 +57,14 @@ public class MainActivity extends Activity {
         box.setFocusableInTouchMode(true);
         state = text("", 20);
         detail = text("", 14);
+        plan = text("", 14);
         background = button(R.string.b_background, v -> startActivity(
             new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName()))));
         pause = button(R.string.b_pause, v -> pause());
         text(getString(R.string.f_plug), 14);
         plug = edit(store.plug(), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, "192.168.1.20");
+        text(getString(R.string.f_group), 14);
+        button(R.string.b_group, v -> region());
         text(getString(R.string.f_token), 14);
         token = edit("", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, "");
         hint();
@@ -90,7 +93,8 @@ public class MainActivity extends Activity {
 
     private void draw() {
         WatchService w = WatchService.current;
-        if (w != null) { state.setText(w.state()); detail.setText(w.detail()); }
+        if (w != null) { state.setText(w.state()); detail.setText(w.detail()); plan.setText(w.plan()); }
+        plan.setVisibility(Plan.set(store) ? View.VISIBLE : View.GONE);
         background.setVisibility(sleeps() ? View.VISIBLE : View.GONE);
         pause.setText(store.pause() == 0 ? R.string.b_pause : R.string.b_resume);
         StringBuilder t = new StringBuilder();
@@ -145,6 +149,139 @@ public class MainActivity extends Activity {
         token.setText("");
         hint();
         return true;
+    }
+
+    // ---- Whose schedule: the region, the operator, then the address or the group.
+
+    private void region() {
+        String[] names = new String[Sources.REGIONS.length];
+        for (int i = 0; i < names.length; i++) {
+            String n = Sources.REGIONS[i].name;
+            names[i] = n.endsWith("ка") && !n.contains(" ") ? getString(R.string.region, n) : n;
+        }
+        AlertDialog.Builder b = list(R.string.ask_region, names, i -> {
+            Sources.Region r = Sources.REGIONS[i];
+            if (r.operators.length == 1) operator(r.operators[0]);
+            else if (r.operators.length == 0) say(getString(r.name.equals("Луганська") ? R.string.why_none : R.string.why_occupied));
+            else {
+                String[] o = new String[r.operators.length];
+                for (int k = 0; k < o.length; k++) o[k] = Sources.operator(r.operators[k]).name;
+                list(R.string.ask_operator, o, k -> operator(r.operators[k])).show();
+            }
+        });
+        if (Plan.set(store)) b.setNeutralButton(R.string.b_no_plan, (d, i) -> { Plan.clear(store); draw(); });
+        b.show();
+    }
+
+    private void operator(String id) {
+        Sources.Operator o = Sources.operator(id);
+        if (o.groups.length == 0) {
+            say(o.name + ": " + getString(id.equals("vinnytsia-oe") ? R.string.why_closed : id.equals("kherson-oe") ? R.string.why_cabinet
+                : id.equals("chernihiv-oe") ? R.string.why_picture : R.string.why_none) + "\n\n" + o.site);
+        } else if (Places.steps(id).length == 0) group(o);
+        else if (!byList(o)) walk(o, new ArrayList<>(), "");
+        else list(R.string.ask_how, new String[] {getString(R.string.by_address), getString(R.string.by_group)}, i -> {
+            if (i == 0) walk(o, new ArrayList<>(), ""); else group(o);
+        }).show();
+    }
+
+    /** Ternopil's site answers only for an address. */
+    private static boolean byList(Sources.Operator o) { return !o.id.equals("ternopil-oe"); }
+
+    private void group(Sources.Operator o) {
+        AlertDialog.Builder b = list(R.string.ask_group, o.groups, i -> setGroup(o, new ArrayList<>(), "", o.groups[i]));
+        b.setNeutralButton(R.string.b_site, (d, i) -> {
+            try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://" + o.site))); } catch (android.content.ActivityNotFoundException e) { say(o.site); }
+        });
+        b.show();
+    }
+
+    /** The next step of the address after [path], or its group after the last one. */
+    private void walk(Sources.Operator o, List<String> path, String place) {
+        Places.Step[] steps = Places.steps(o.id);
+        if (path.size() == steps.length) {
+            look(() -> {
+                String g = Places.group(o.id, path, Plan.web(this));
+                return () -> { if (g.isEmpty()) missing(o, R.string.no_group, null); else setGroup(o, path, place, g); };
+            });
+            return;
+        }
+        int title;
+        switch (steps[path.size()]) {
+            case BRANCH: options(o, path, place, R.string.ask_branch, ""); return;
+            case CITY: title = R.string.ask_city; break;
+            case STREET: title = R.string.ask_street; break;
+            default: title = R.string.ask_house;
+        }
+        EditText e = new EditText(this);
+        e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        e.setSingleLine();
+        LinearLayout l = new LinearLayout(this);
+        l.setPadding(dp(20), dp(8), dp(20), 0);
+        l.addView(e, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        AlertDialog d = new AlertDialog.Builder(this).setTitle(title).setView(l).setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(android.R.string.ok, (x, i) -> {
+                String q = e.getText().toString().trim();
+                if (q.isEmpty()) walk(o, path, place); else options(o, path, place, title, q);
+            }).create();
+        d.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+        d.show();
+    }
+
+    private void options(Sources.Operator o, List<String> path, String place, int title, String query) {
+        look(() -> {
+            List<Places.Choice> l = Places.options(o.id, path, query, Plan.web(this));
+            return () -> {
+                if (l.isEmpty()) { missing(o, R.string.no_address, () -> walk(o, path, place)); return; }
+                Picked next = i -> {
+                    List<String> p = new ArrayList<>(path);
+                    p.add(l.get(i).id);
+                    // The branch of the operator isn't a part of the address.
+                    walk(o, p, query.isEmpty() ? place : place + (place.isEmpty() ? "" : ", ") + l.get(i).name.trim());
+                };
+                if (l.size() == 1) { next.use(0); return; }
+                String[] names = new String[l.size()];
+                for (int i = 0; i < names.length; i++) names[i] = l.get(i).name;
+                list(title, names, next).show();
+            };
+        });
+    }
+
+    /** The directory hasn't got it: again, or the group from the list. */
+    private void missing(Sources.Operator o, int why, Runnable again) {
+        AlertDialog.Builder b = new AlertDialog.Builder(this).setMessage(getString(why, o.name)).setNegativeButton(android.R.string.cancel, null);
+        if (again != null) b.setPositiveButton(R.string.b_again, (d, i) -> again.run());
+        if (byList(o)) b.setNeutralButton(R.string.by_group, (d, i) -> group(o));
+        b.show();
+    }
+
+    private void setGroup(Sources.Operator o, List<String> path, String place, String group) {
+        Plan.set(store, o.id, path, place, group);
+        WatchService w = WatchService.current;
+        if (w != null) w.recheck();
+        draw();
+        say(getString(R.string.got_group, place.isEmpty() ? o.name : place, group));
+    }
+
+    private interface Lookup { Runnable get() throws java.io.IOException; }
+    private interface Picked { void use(int i); }
+
+    /** Runs [l] off the screen's thread and what it returns back on it. */
+    private void look(Lookup l) {
+        toast(R.string.working);
+        new Thread(() -> {
+            try {
+                Runnable then = l.get();
+                runOnUiThread(() -> { if (!isFinishing()) then.run(); });
+            } catch (java.io.IOException | RuntimeException e) {
+                android.util.Log.w("PowerWatch", "address: " + e);
+                say(getString(R.string.no_site));
+            }
+        }).start();
+    }
+
+    private AlertDialog.Builder list(int title, String[] names, Picked then) {
+        return new AlertDialog.Builder(this).setTitle(title).setItems(names, (d, i) -> then.use(i)).setNegativeButton(android.R.string.cancel, null);
     }
 
     private void find() {
