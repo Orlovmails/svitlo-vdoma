@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 SDK="$(cygpath -m "$LOCALAPPDATA")/Android/Sdk"; BT="$SDK/build-tools/36.0.0"; AJ="$SDK/platforms/android-36/android.jar"
 JB="/c/Program Files/Android/Android Studio/jbr/bin"
 rm -rf out; mkdir out
-"$JB/javac.exe" -nowarn -encoding UTF-8 -d out/test src/local/powerwatch/{Core,WifiCore,PlanCore,Json,Html,Sources,Places,Pics,SumyFont}.java test/CoreTest.java
+"$JB/javac.exe" -nowarn -encoding UTF-8 -d out/test src/local/powerwatch/{Core,HaCore,VoltCore,WifiCore,PlanCore,Json,Html,Sources,Places,Pics,SumyFont}.java test/CoreTest.java
 "$JB/java.exe" -cp out/test local.powerwatch.CoreTest
 "$BT/aapt2.exe" compile --dir res -o out/res.zip
 "$BT/aapt2.exe" link -I "$AJ" --manifest AndroidManifest.xml --java out/gen -o out/u.apk out/res.zip

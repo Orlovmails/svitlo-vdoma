@@ -23,6 +23,14 @@ final class Store {
     String token() { return p.getString("token", ""); }
     String chat() { return p.getString("chat", ""); }
     String plug() { return p.getString("plug", ""); }
+    String haUrl() { return p.getString("haUrl", ""); }
+    String haToken() { return p.getString("haToken", ""); }
+    /** The smart plug's switch in Home Assistant and its voltage sensor, empty when none. */
+    String haPlug() { return p.getString("haPlug", ""); }
+    String haVolt() { return p.getString("haVolt", ""); }
+    /** Home Assistant can be asked: its address and token are set. */
+    boolean haSet() { return HaCore.base(haUrl()) != null && !haToken().isEmpty(); }
+    boolean ha() { return HaCore.base(haUrl()) != null && !haToken().isEmpty() && !haPlug().isEmpty(); }
     boolean mobile() { return p.getBoolean("sim", false); }
     /** From Android 10 on an app may not switch Wi-Fi, so there it is left to Android. */
     static final boolean CAN_KEEP_WIFI = Build.VERSION.SDK_INT < 29;
@@ -56,13 +64,38 @@ final class Store {
     void log(long at, String text) { add("log", item(at, text), LOG_MAX); }
     JSONArray log() { return list("log"); }
 
-    void enqueue(String text) { add("queue", item(System.currentTimeMillis(), text), QUEUE_MAX); }
-    /** [lost] and [at] are for the line about the schedule, which is written when the message goes out. */
-    void enqueue(String text, boolean lost, long at) {
-        try { add("queue", item(System.currentTimeMillis(), text).put("lost", lost).put("event", at), QUEUE_MAX); }
+    /** [tail] goes below the line at the end: the bot's battery. */
+    void enqueue(String text, String tail) {
+        try { add("queue", item(System.currentTimeMillis(), text).put("tail", tail), QUEUE_MAX); }
         catch (JSONException e) { throw new IllegalStateException(e); }
     }
-    /** A silent message with the schedule as it is when it goes out, after [head]. One that still waits is replaced. */
+    /** [lost] and [at] are for the line about the schedule, which is written when the message goes out. */
+    void enqueue(String text, String tail, boolean lost, long at) {
+        try { add("queue", item(System.currentTimeMillis(), text).put("tail", tail).put("lost", lost).put("event", at), QUEUE_MAX); }
+        catch (JSONException e) { throw new IllegalStateException(e); }
+    }
+
+    /** Adds a time span to the list [key] ("offs": outages, "gaps": nobody watched); those over 3 days old go. */
+    void span(String key, long from, long to) {
+        if (to <= from) return;
+        synchronized (LISTS) {
+            JSONArray now = new JSONArray();
+            for (long[] x : spans(key)) if (x[1] > to - 3 * 86_400_000L) now.put(x[0] + "-" + x[1]);
+            now.put(from + "-" + to);
+            p.edit().putString(key, now.toString()).commit();
+        }
+    }
+    java.util.List<long[]> spans(String key) {
+        java.util.List<long[]> l = new java.util.ArrayList<>();
+        JSONArray a = list(key);
+        for (int i = 0; i < a.length(); i++) {
+            String[] x = a.optString(i).split("-");
+            try { l.add(new long[] {Long.parseLong(x[0]), Long.parseLong(x[1])}); } catch (RuntimeException e) { /* a broken one is skipped */ }
+        }
+        return l;
+    }
+
+    /** A message with the schedule as it is when it goes out, after [head]. One that still waits is replaced. */
     void enqueuePlan(String head) {
         synchronized (LISTS) {
             JSONArray old = list("queue"), now = new JSONArray();

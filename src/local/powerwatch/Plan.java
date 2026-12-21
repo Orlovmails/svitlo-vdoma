@@ -167,6 +167,19 @@ final class Plan {
         return at == 0 ? t : t + "\n" + c.getString(R.string.sum_updated, (date(at).equals(date(now)) ? "" : date(at) + " ") + time(at));
     }
 
+    /** For a message: the group, today and tomorrow with their dates, and when the site was last read. */
+    String message() {
+        if (!set(s)) return "";
+        List<PlanCore.Day> days = days(s);
+        long now = System.currentTimeMillis(), at = s.p.getLong("daysAt", 0);
+        PlanCore.Day today = PlanCore.day(days, now);
+        long next = today != null ? today.to : PlanCore.midnight(now) + 36 * 3_600_000L;
+        String t = c.getString(R.string.sum_group, name(s))
+            + "\n\n" + c.getString(R.string.day_today, date(now)) + "\n" + hours(today)
+            + "\n\n" + c.getString(R.string.day_tomorrow, date(next)) + "\n" + hours(PlanCore.day(days, next));
+        return at == 0 ? t : t + "\n\n" + c.getString(R.string.checked, date(at), time(at));
+    }
+
     private String hours(PlanCore.Day d) {
         if (d == null) return c.getString(R.string.sum_none);
         if (!d.known) return c.getString(d.emergency ? R.string.sum_emergency : R.string.sum_unknown);

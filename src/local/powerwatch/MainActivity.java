@@ -42,7 +42,8 @@ public class MainActivity extends Activity {
     private Store store;
     private LinearLayout box;
     private TextView state, detail, plan, log;
-    private EditText token, chat, plug;
+    private EditText token, chat, plug, haUrl, haToken;
+    private TextView haInfo;
     private CheckBox mobile, keepWifi;
     private Button pause, background;
     private final Runnable refresh = new Runnable() {
@@ -69,6 +70,12 @@ public class MainActivity extends Activity {
         pause = button(R.string.b_pause, v -> pause());
         text(getString(R.string.f_plug), 14);
         plug = edit(store.plug(), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, "192.168.1.20");
+        text(getString(R.string.f_ha), 14);
+        haUrl = edit(store.haUrl(), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, "192.168.1.10:8123");
+        text(getString(R.string.f_ha_token), 14);
+        haToken = edit("", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, "");
+        haInfo = text("", 13);
+        button(R.string.b_ha_find, v -> { if (save()) haFind(); });
         text(getString(R.string.f_group), 14);
         button(R.string.b_group, v -> region());
         text(getString(R.string.f_token), 14);
@@ -140,19 +147,32 @@ public class MainActivity extends Activity {
     }
 
     /** The saved token is never shown again, only that there is one. */
-    private void hint() { token.setHint(store.token().isEmpty() ? R.string.h_token : R.string.h_saved); }
+    private void hint() {
+        token.setHint(store.token().isEmpty() ? R.string.h_token : R.string.h_saved);
+        haToken.setHint(store.haToken().isEmpty() ? R.string.h_ha_token : R.string.h_saved);
+        String p = store.p.getString("haPlugName", "");
+        haInfo.setText(store.haPlug().isEmpty() ? getString(R.string.ha_none)
+            : getString(R.string.ha_plug, p.isEmpty() ? store.haPlug() : p) + getString(store.haVolt().isEmpty() ? R.string.ha_volt_no : R.string.ha_volt_yes));
+        String err = store.p.getString("haError", "");
+        if (!err.isEmpty()) haInfo.append("\n" + getString(R.string.ha_push_error, err));
+    }
 
     private boolean save() {
         String h = plug.getText().toString().trim(), k = token.getText().toString().trim();
+        String hu = haUrl.getText().toString().trim(), hk = haToken.getText().toString().trim();
         if (!h.isEmpty() && Core.cleanHost(h) == null) { toast(R.string.bad_plug); return false; }
         if (!k.isEmpty() && !Core.validToken(k)) { toast(R.string.bad_token); return false; }
-        SharedPreferences.Editor e = store.p.edit().putString("plug", h).putString("chat", chat.getText().toString().trim())
+        if (!hu.isEmpty() && HaCore.base(hu) == null) { toast(R.string.bad_ha); return false; }
+        if (!hk.isEmpty() && !HaCore.validToken(hk)) { toast(R.string.bad_ha_token); return false; }
+        SharedPreferences.Editor e = store.p.edit().putString("plug", h).putString("chat", chat.getText().toString().trim()).putString("haUrl", hu)
             .putBoolean("sim", mobile.isChecked()).putBoolean("keepWifi", keepWifi.isChecked());
         if (!k.isEmpty()) e.putString("token", k);
+        if (!hk.isEmpty()) e.putString("haToken", hk);
         e.commit();
         WatchService w = WatchService.current;
         if (w != null) w.recheck();
         token.setText("");
+        haToken.setText("");
         hint();
         return true;
     }
@@ -349,6 +369,31 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    /** The smart plug in Home Assistant: its history tells when the light went and came while the bot was off, its sensor the voltage. */
+    private void haFind() {
+        if (HaCore.base(store.haUrl()) == null || store.haToken().isEmpty()) { toast(R.string.need_ha); return; }
+        toast(R.string.working);
+        new Thread(() -> {
+            try {
+                List<HaCore.Entity> all = Ha.states(this, store), plugs = HaCore.plugs(all);
+                if (plugs.isEmpty()) { say(getString(R.string.ha_no_plugs)); return; }
+                String[] names = new String[plugs.size()];
+                for (int i = 0; i < names.length; i++) names[i] = plugs.get(i).name + "\n" + plugs.get(i).id;
+                runOnUiThread(() -> { if (!isFinishing()) list(R.string.ask_ha_plug, names, i -> haPick(all, plugs.get(i))).show(); });
+            } catch (java.io.IOException e) { say(getString(R.string.ha_failed, e.getMessage())); }
+        }).start();
+    }
+
+    private void haPick(List<HaCore.Entity> all, HaCore.Entity plug) {
+        new Thread(() -> {
+            List<String> mine;
+            try { mine = Ha.device(this, store, plug.id); } catch (java.io.IOException e) { mine = new ArrayList<>(); }
+            String volt = HaCore.voltage(all, plug.id, mine);
+            store.p.edit().putString("haPlug", plug.id).putString("haPlugName", plug.name).putString("haVolt", volt == null ? "" : volt).commit();
+            runOnUiThread(() -> { hint(); toast(R.string.saved); });
+        }).start();
+    }
+
     /** Every chat the bot has heard from, the latest first. A channel shows up when the bot is made its admin or by a new post. */
     private static List<JSONObject> chats(JSONArray updates) {
         LinkedHashMap<Long, JSONObject> m = new LinkedHashMap<>();
@@ -390,8 +435,8 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             try {
                 boolean viaSim = sim;
-                if (sim) Telegram.sendOverMobile(this, store, getString(R.string.msg_test_sim), false);
-                else viaSim = Telegram.send(this, store, getString(R.string.msg_test), false);
+                if (sim) Telegram.sendOverMobile(this, store, getString(R.string.msg_test_sim));
+                else viaSim = Telegram.send(this, store, getString(R.string.msg_test)) < 0;
                 int said = viaSim ? R.string.sent_sim : R.string.sent;
                 say(getString(said));
             } catch (Telegram.Failed e) { fail(e); }

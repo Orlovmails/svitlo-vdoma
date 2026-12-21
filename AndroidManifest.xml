@@ -1,4 +1,4 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="local.powerwatch" android:versionCode="13" android:versionName="2.2">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="local.powerwatch" android:versionCode="14" android:versionName="2.3">
   <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="34"/>
   <uses-permission android:name="android.permission.INTERNET"/>
   <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
@@ -11,7 +11,7 @@
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
   <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
-  <application android:label="@string/app" android:icon="@mipmap/icon" android:allowBackup="false" android:dataExtractionRules="@xml/no_backup" android:theme="@style/Dark">
+  <application android:label="@string/app" android:icon="@mipmap/icon" android:allowBackup="false" android:usesCleartextTraffic="true" android:dataExtractionRules="@xml/no_backup" android:theme="@style/Dark">
     <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask" android:windowSoftInputMode="stateHidden|adjustResize">
       <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
     </activity>

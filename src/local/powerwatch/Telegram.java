@@ -25,15 +25,22 @@ final class Telegram {
         Failed(String message, boolean answered) { super(message); this.answered = answered; }
     }
 
-    /** Sends over the current network, then over the SIM card if that is allowed. Returns whether it took the SIM card. */
-    static boolean send(Context c, Store s, String text, boolean silent) throws Failed {
-        try { call(null, s.token(), "sendMessage", body(s, text, silent)); return false; }
+    /** Sends over the current network, then over the SIM card if that is allowed. Returns the message id, negative when it took the SIM card. */
+    static long send(Context c, Store s, String text) throws Failed {
+        try { return id(call(null, s.token(), "sendMessage", body(s, text))); }
         catch (Failed e) { if (e.answered || !s.mobile()) throw e; }
-        sendOverMobile(c, s, text, silent);
-        return true;
+        return -id(sendOverMobile(c, s, text));
     }
 
-    static void sendOverMobile(Context c, Store s, String text, boolean silent) throws Failed {
+    private static long id(JSONObject o) { JSONObject r = o.optJSONObject("result"); return r == null ? 0 : r.optLong("message_id"); }
+
+    /** Puts [text] in place of the message [id]'s, without a new notification. */
+    static void edit(Store s, long id, String text) throws Failed {
+        try { call(null, s.token(), "editMessageText", body(s, text) + "&message_id=" + Math.abs(id)); }
+        catch (Failed e) { if (!e.getMessage().contains("not modified")) throw e; }
+    }
+
+    static JSONObject sendOverMobile(Context c, Store s, String text) throws Failed {
         ConnectivityManager m = (ConnectivityManager) c.getSystemService(Context.CONNECTIVITY_SERVICE);
         AtomicReference<Network> got = new AtomicReference<>();
         CountDownLatch up = new CountDownLatch(1);
@@ -44,13 +51,13 @@ final class Telegram {
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build(), cb);
         try {
             if (!up.await(30, TimeUnit.SECONDS)) throw new Failed(c.getString(R.string.no_mobile), false);
-            call(got.get(), s.token(), "sendMessage", body(s, text, silent));
+            return call(got.get(), s.token(), "sendMessage", body(s, text));
         } catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new Failed("stopped", false); }
         finally { m.unregisterNetworkCallback(cb); }
     }
 
-    private static String body(Store s, String text, boolean silent) {
-        try { return "chat_id=" + URLEncoder.encode(s.chat(), "UTF-8") + "&text=" + URLEncoder.encode(text, "UTF-8") + (silent ? "&disable_notification=true" : ""); }
+    private static String body(Store s, String text) {
+        try { return "chat_id=" + URLEncoder.encode(s.chat(), "UTF-8") + "&text=" + URLEncoder.encode(text, "UTF-8"); }
         catch (IOException e) { throw new IllegalStateException(e); }
     }
 

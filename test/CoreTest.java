@@ -7,6 +7,7 @@ import local.powerwatch.Core.Kind;
 public class CoreTest {
     static int n;
     static void is(Object want, Object got) { n++; if (!String.valueOf(want).equals(String.valueOf(got))) throw new AssertionError("want " + want + ", got " + got); }
+    static String s0(Object o) { return o == null ? "null" : "alarm"; }
     static String s(Event e) { return e == null ? "null" : e.kind + "@" + e.at / 1000; }
 
     static PlanCore.Day day(String date, int... off) {
@@ -43,8 +44,8 @@ public class CoreTest {
     }
 
     public static void main(String[] a) throws java.io.IOException {
-        // An outage by the charger; what the plug says changes nothing.
-        for (Boolean p : new Boolean[] {null, false, true}) {
+        // An outage by the charger, when the plug doesn't say otherwise.
+        for (Boolean p : new Boolean[] {null, false}) {
             Core c = new Core(true);
             is("null", s(c.step(100_000, true, 1_000, false, p)));
             is("null", s(c.step(119_000, false, 105_000, false, p)));
@@ -55,8 +56,97 @@ public class CoreTest {
             is("BACK@500", s(c.step(511_000, true, 500_000, false, p)));
             is("null", s(c.step(521_000, true, 500_000, false, p)));
         }
-        // A blink shorter than 20 s is not an outage; neither is a 5 s return during one.
+        // The charger is gone but the plug answers: the bot's charger fails. The plug watches the mains meanwhile.
         Core c = new Core(true);
+        is("null", s(c.step(119_000, false, 105_000, false, true)));
+        is("FAULT@105", s(c.step(126_000, false, 105_000, false, true)));
+        is("true true", c.on + " " + c.fault);
+        is("null", s(c.step(136_000, false, 105_000, false, true)));
+        is("null", s(c.step(146_000, false, 105_000, false, null)));   // no Wi-Fi: nothing known
+        is("null", s(c.step(156_000, false, 105_000, false, false)));
+        is("null", s(c.step(166_000, false, 105_000, false, false)));
+        is("LOST@156", s(c.step(176_000, false, 105_000, false, false)));
+        is("null", s(c.step(186_000, false, 105_000, false, true)));
+        is("BACK@186", s(c.step(196_000, false, 105_000, false, true)));
+        is("null", s(c.step(205_000, true, 200_000, false, true)));   // the charger is put back
+        is("FIXED@200", s(c.step(211_000, true, 200_000, false, true)));
+        is("true false", c.on + " " + c.fault);
+        is("null", s(c.step(221_000, true, 200_000, false, true)));
+        // The charger is mended while the light is off: the light is back by it.
+        c = new Core(false, true);
+        is("null", s(c.step(100_000, false, 1_000, false, false)));
+        is("BACK@200", s(c.step(211_000, true, 200_000, false, false)));
+        is("true false", c.on + " " + c.fault);
+        // A fault survives a restart of the app: no second message.
+        c = new Core(true, true);
+        is("null", s(c.step(100_000, false, 1_000, false, true)));
+        is("null", s(c.step(200_000, false, 1_000, false, true)));
+        // A day: outages, one from yesterday and one going on; a pause and a time the bot was off.
+        java.util.List<long[]> off = new java.util.ArrayList<>(), gaps = new java.util.ArrayList<>();
+        long hr = 3_600_000, d0 = 100 * hr;
+        off.add(new long[] {d0 - 2 * hr, d0 + hr});            // from yesterday: hours, no count
+        off.add(new long[] {d0 + 5 * hr, d0 + 7 * hr});
+        off.add(new long[] {d0 + 19 * hr, d0 + 21 * hr});      // the caller ends one still going at now
+        gaps.add(new long[] {d0 + 10 * hr, d0 + 11 * hr});     // a pause
+        gaps.add(new long[] {d0 + 6 * hr, d0 + 8 * hr});       // the bot was off, half of it in the outage
+        long[] st = Core.day(off, gaps, d0, d0 + 21 * hr);
+        is("2 5 2", st[0] + " " + st[1] / hr + " " + st[2] / hr);
+        is("0 0 0", java.util.Arrays.toString(Core.day(new java.util.ArrayList<>(), new java.util.ArrayList<>(), d0, d0 + hr)).replaceAll("[\\[\\],]", ""));
+        // Home Assistant.
+        is("http://192.168.1.10:8123|http://ha.local:8123|https://ha.example.org:443|null", HaCore.base("192.168.1.10:8123") + "|" + HaCore.base("ha.local/")
+            + "|" + HaCore.base("HTTPS://ha.example.org:443") + "|" + HaCore.base("192.168.1.2 8123"));
+        is(true, HaCore.validToken("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.abc_DEF-123"));
+        is(false, HaCore.validToken("short") || HaCore.validToken("has a space in it, and long enough"));
+        is("1797837781950 1797837781000 1797830581000 0", HaCore.iso("2026-12-21T07:23:01.950123+00:00") + " " + HaCore.iso("2026-12-21T09:23:01+02:00")
+            + " " + HaCore.iso("2026-12-21T05:23:01Z") + " " + HaCore.iso("yesterday"));
+        is("2026-12-21T07:23:01Z", HaCore.iso(1797837781950L));
+        java.util.List<HaCore.Entity> es = HaCore.entities("[{\"entity_id\":\"switch.rozetka_koridor_socket_1\",\"state\":\"unavailable\",\"attributes\":{\"friendly_name\":\"Rozetka koridor Socket 1\"}},"
+            + "{\"entity_id\":\"sensor.rozetka_koridor_voltage\",\"state\":\"228.4\",\"attributes\":{\"unit_of_measurement\":\"V\",\"device_class\":\"voltage\"}},"
+            + "{\"entity_id\":\"sensor.boiler_voltage\",\"state\":\"230\",\"attributes\":{\"unit_of_measurement\":\"V\"}},"
+            + "{\"entity_id\":\"switch.boiler\",\"state\":\"on\",\"attributes\":{\"friendly_name\":\"Boiler\"}},{\"entity_id\":\"light.hall\",\"state\":\"off\",\"attributes\":{}}]");
+        java.util.List<HaCore.Entity> ps = HaCore.plugs(es);
+        is("Boiler|Rozetka koridor Socket 1", ps.get(0).name + "|" + ps.get(1).name);
+        is("sensor.boiler_voltage", HaCore.voltage(es, "switch.rozetka_koridor_socket_1", java.util.Arrays.asList("switch.x", "sensor.boiler_voltage")));
+        is("sensor.rozetka_koridor_voltage", HaCore.voltage(es, "switch.rozetka_koridor_socket_1", new java.util.ArrayList<>()));
+        is("null", HaCore.voltage(es, "switch.kettle", new java.util.ArrayList<>()));
+        is("[switch.a_b, sensor.a_voltage]", HaCore.split(" switch.a_b,sensor.a_voltage,\n"));
+        double[] rd = HaCore.reading("{\"state\":\"228.4\",\"last_updated\":\"2026-12-21T07:00:00+00:00\",\"last_reported\":\"2026-12-21T07:23:01+00:00\"}");
+        is("228.4 1797837781000", rd[0] + " " + (long) rd[1]);
+        is("null null", HaCore.reading("{\"state\":\"unavailable\",\"last_updated\":\"2026-12-21T07:00:00+00:00\"}") + " " + HaCore.reading("{\"state\":\"0\",\"last_updated\":\"2026-12-21T07:00:00+00:00\"}"));
+        is("-1 0 0 1", HaCore.band(196) + " " + HaCore.band(207) + " " + HaCore.band(253) + " " + HaCore.band(258));
+        String hist = "[[{\"entity_id\":\"switch.p\",\"state\":\"on\",\"last_changed\":\"2026-12-21T01:00:00+00:00\"},{\"state\":\"unavailable\",\"last_changed\":\"2026-12-21T01:10:27+00:00\"},"
+            + "{\"state\":\"unknown\",\"last_changed\":\"2026-12-21T02:00:00+00:00\"},{\"state\":\"on\",\"last_changed\":\"2026-12-21T05:41:12+00:00\"}]]";
+        long t0 = HaCore.iso("2026-12-21T01:05:00Z");
+        is(HaCore.iso("2026-12-21T01:10:27Z") + " " + HaCore.iso("2026-12-21T05:41:12Z") + " 0 0", HaCore.change(hist, true, t0) + " " + HaCore.change(hist, false, t0)
+            + " " + HaCore.change(hist, true, HaCore.iso("2026-12-21T03:00:00Z")) + " " + HaCore.change("[]", true, t0));
+        is("{\"state\":\"on\",\"attributes\":{\"friendly_name\":\"Світло \\\"вдома\\\"\\u000a\",\"level\":74}}", HaCore.state("on", "friendly_name", "Світло \"вдома\"\n", "level", 74));
+        is("{\"state\":\"5\",\"attributes\":{}}", HaCore.state("5"));
+        // The voltage, read once a minute.
+        VoltCore vc = new VoltCore();
+        long m0 = 1_000_000_000L, mn = 60_000;
+        StringBuilder vs = new StringBuilder();
+        double[] day = new double[90];
+        for (int i = 0; i < 90; i++) day[i] = i < 5 ? 228 : i < 9 ? 200 : i == 9 ? 230 : i < 40 ? (i == 20 ? 212 : 198) : i < 44 ? 185 : i < 55 ? 199 : 226;
+        for (int i = 0; i < 90; i++) {
+            VoltCore.Alarm al = vc.add(m0 + i * mn, day[i]);
+            if (al != null) vs.append(i).append(':').append(al.level).append(al.over ? " over" : "").append(" ~").append(Math.round(al.volts))
+                .append(al.min > 0 ? " " + Math.round(al.min) + "-" + Math.round(al.max) : "").append(" since ").append((al.since - m0) / mn)
+                .append(al.over ? " for " + al.lasted / mn + " worst " + Math.round(al.worst) : "").append("; ");
+        }
+        // 5-8 a short dip, 20 one good minute: no alarm before 15 minutes in a row from 21; 40 dangerous at 42; back to normal from 55, for 10 minutes.
+        is("35:LOW ~198 198-198 since 21; 42:DANGER_LOW ~185 since 21; 64:DANGER_LOW over ~226 since 21 for 34 worst 185; ", vs);
+        vc = new VoltCore(); vs.setLength(0);
+        for (int i = 0; i < 30; i++) { VoltCore.Alarm al = vc.add(m0 + i * mn, i < 3 ? 262 : 256); if (al != null) vs.append(i).append(':').append(al.level).append(al.over ? " over" : "").append("; "); }
+        is("2:DANGER_HIGH; ", vs);   // dangerous at once, later only high: no second message
+        is("HIGH DANGER_HIGH", vc.level + " " + vc.top);
+        VoltCore saved = new VoltCore(); saved.load(vc.save());
+        is(vc.save(), saved.save());
+        // Missed readings: two readings 14 minutes apart aren't 15 minutes of low voltage.
+        vc = new VoltCore();
+        is("null null", s0(vc.add(m0, 198)) + " " + s0(vc.add(m0 + 14 * mn, 198)));
+        vc.reset(); is("NORMAL", vc.level);
+        // A blink shorter than 20 s is not an outage; neither is a 5 s return during one.
+        c = new Core(true);
         is("null", s(c.step(10_000, false, 1_000, false, null)));
         is("null", s(c.step(20_000, true, 15_000, false, null)));
         is(true, c.on);

@@ -9,6 +9,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.net.ConnectivityManager;
 import android.os.BatteryManager;
 import android.os.Build;
@@ -17,6 +18,7 @@ import android.os.PowerManager;
 import android.os.SystemClock;
 import java.text.SimpleDateFormat;
 import java.util.Date;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -38,6 +40,8 @@ public class WatchService extends Service {
     private Store store;
     private Plan plan;
     private Core core;
+    /** Used on the sender thread only. */
+    private final VoltCore volt = new VoltCore();
     private String boot;
     // Set by the receiver at the very moment; read by the watcher.
     private boolean charger;
@@ -79,7 +83,11 @@ public class WatchService extends Service {
         boolean sameBoot = boot.equals(store.p.getString("boot", "")), was = store.p.getBoolean("charger", true);
         armed = store.p.contains("on");
         charger = plugged();
-        core = new Core(store.p.getBoolean("on", true));
+        core = new Core(store.p.getBoolean("on", true), store.p.getBoolean("fault", false));
+        volt.load(store.p.getString("volt", ""));
+        // The bot was off: for the day's numbers that time is unknown.
+        long seen0 = store.p.getLong("seen", 0), wall = System.currentTimeMillis();
+        if (seen0 > 0 && wall - seen0 > 120_000) store.span("gaps", seen0, wall);
         long now = SystemClock.elapsedRealtime();
         if (sameBoot) since = was == charger ? store.p.getLong("since", now) : now;
         else if (charger) { since = 0; approxBack = true; }
@@ -115,14 +123,14 @@ public class WatchService extends Service {
         lock.release();
     }
 
-    private Intent battery() { return registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED)); }
-    private boolean plugged() { Intent b = battery(); return b != null && b.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0; }
+    private Intent batteryIntent() { return registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED)); }
+    private boolean plugged() { Intent b = batteryIntent(); return b != null && b.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0; }
     /** Powered by a computer rather than a wall charger, with a plug to ask instead. */
     private boolean computer() {
-        Intent b = battery();
+        Intent b = batteryIntent();
         return b != null && b.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) == BatteryManager.BATTERY_PLUGGED_USB && !store.plug().isEmpty();
     }
-    private int level() { Intent b = battery(); return b == null ? -1 : b.getIntExtra(BatteryManager.EXTRA_LEVEL, -1); }
+    private int level() { Intent b = batteryIntent(); return b == null ? -1 : b.getIntExtra(BatteryManager.EXTRA_LEVEL, -1); }
 
     private synchronized void charger(boolean in) {
         if (in == charger) return;
@@ -154,11 +162,19 @@ public class WatchService extends Service {
         // How long the light was on before the watch began isn't known, so count from here and say "over".
         if (core.on && !store.p.contains("back")) store.p.edit().putLong("back", System.currentTimeMillis()).putBoolean("backMin", true).commit();
         if (store.pause() != 0) {
+            if (!store.p.contains("pauseFrom")) store.p.edit().putLong("pauseFrom", System.currentTimeMillis()).commit();
             core.hold(SystemClock.elapsedRealtime());
             if (ticks % 6 == 0) { save(); synchronized (this) { remember(); } }
             show();
             return;
         }
+        if (store.p.contains("pauseFrom")) {
+            store.span("gaps", store.p.getLong("pauseFrom", 0), System.currentTimeMillis());
+            store.p.edit().remove("pauseFrom").commit();
+        }
+        if (ticks % 2 == 0 && store.p.contains("voltFor") && !sender.isShutdown()) sender.execute(this::addVolt);
+        if (ticks % 30 == 0 && !sender.isShutdown()) sender.execute(this::push);
+        if (ticks % 6 == 3 && store.ha() && !sender.isShutdown()) sender.execute(this::watchVolt);
         boolean pc = in && computer();
         if (!in || pc || ticks % 6 == 1 || ask) { ask = false; plug = Net.plug(this, store.plug()); }
         Core.Event e = core.step(SystemClock.elapsedRealtime(), in, at, pc, plug);
@@ -173,53 +189,226 @@ public class WatchService extends Service {
         if (gone >= WifiCore.FIRST) store.log(System.currentTimeMillis(), getString(R.string.log_wifi, time(System.currentTimeMillis()), duration(gone)));
     }
 
-    private void save() { store.p.edit().putBoolean("on", core.on).putLong("seen", System.currentTimeMillis()).commit(); }
+    private void save() {
+        long now = System.currentTimeMillis();
+        SharedPreferences.Editor e = store.p.edit().putBoolean("on", core.on).putBoolean("fault", core.fault).putLong("seen", now);
+        if (!store.p.contains("watchFrom")) e.putLong("watchFrom", now);
+        e.commit();
+    }
 
     private void report(Core.Event e) {
         long at = System.currentTimeMillis() - (SystemClock.elapsedRealtime() - e.at);
         String text;
+        if (e.kind == Core.Kind.FAULT || e.kind == Core.Kind.FIXED) {
+            text = getString(e.kind == Core.Kind.FAULT ? R.string.msg_fault : R.string.msg_fixed);
+            if (e.kind == Core.Kind.FAULT) warned = 100;
+            seenBefore = 0; approxBack = false;
+            save();
+            store.log(at, text + "\n" + battery());
+            if (store.ready()) { store.enqueue(getString(R.string.msg_admin) + "\n" + text, battery()); sendSoon(0); }
+            if (!sender.isShutdown()) sender.execute(this::push);
+            return;
+        }
         if (e.kind == Core.Kind.LOST) {
             boolean approx = seenBefore > 0;
             if (approx) at = seenBefore;
+            long ha = approx ? haTime(true, seenBefore - 120_000) : 0;
+            if (ha > 0) { at = ha; approx = false; }
             store.p.edit().putLong("lost", at).putBoolean("lostApprox", approx).commit();
-            text = getString(approx ? R.string.msg_lost_approx : R.string.msg_lost, time(at));
+            text = getString(ha > 0 ? R.string.msg_lost_ha : approx ? R.string.msg_lost_approx : R.string.msg_lost, time(at));
             long back = store.p.getLong("back", 0);
             if (back > 0 && at > back) text += "\n" + getString(R.string.msg_was_on, (store.p.getBoolean("backMin", false) ? getString(R.string.over) + " " : approx || store.p.getBoolean("backApprox", false) ? "≈ " : "") + duration(at - back));
-            if (Boolean.TRUE.equals(plug)) text += "\n" + getString(R.string.msg_plug_alive);
-            text += charge() + status();
             warned = 100;
         } else {
             long lost = store.p.getLong("lost", 0);
             boolean approx = approxBack;
-            text = getString(approx ? R.string.msg_back_approx : R.string.msg_back, time(at));
-            if (lost > 0 && at > lost) text += "\n" + getString(R.string.msg_was_off, (approx || store.p.getBoolean("lostApprox", false) ? "≈ " : "") + duration(at - lost));
-            text += charge() + status();
+            long ha = approx && lost > 0 ? haTime(false, lost) : 0;
+            if (ha > 0 && ha <= System.currentTimeMillis()) { at = ha; approx = false; } else ha = 0;
+            text = getString(ha > 0 ? R.string.msg_back_ha : approx ? R.string.msg_back_approx : R.string.msg_back, time(at));
+            if (lost > 0 && at > lost) {
+                text += "\n" + getString(R.string.msg_was_off, (approx || store.p.getBoolean("lostApprox", false) ? "≈ " : "") + duration(at - lost));
+                store.span("offs", lost, at);
+            }
             store.p.edit().putLong("back", at).putBoolean("backApprox", approx).putBoolean("backMin", false).commit();
         }
         seenBefore = 0; approxBack = false;
-        store.log(at, text);
-        if (store.ready()) { store.enqueue(text, e.kind == Core.Kind.LOST, at); sendSoon(0); }
         save();
+        String tail = battery();
+        store.log(at, text + "\n" + tail);
+        if (store.ready()) { store.enqueue(text, tail, e.kind == Core.Kind.LOST, at); sendSoon(0); }
+        if (!sender.isShutdown()) sender.execute(this::push);
     }
 
-    private String charge() { return "\n" + getString(R.string.msg_charge, level()); }
+    /**
+     * After the bot was off: when Home Assistant saw the plug lose its power ([toOff]) or get it back, after [after].
+     * Right after a boot Wi-Fi may still be coming, so it asks for up to a minute. 0 when it can't say.
+     */
+    private long haTime(boolean toOff, long after) {
+        if (!store.ha()) return 0;
+        for (int i = 0; i < 6; i++) {
+            try { return Ha.change(this, store, toOff, after); }
+            catch (java.io.IOException | RuntimeException e) { SystemClock.sleep(10_000); }
+        }
+        return 0;
+    }
 
-    private String status() {
-        Intent b = battery();
+    /** The voltage line, if the plug has reported it since [since]; else null. */
+    private String volt(long since) {
+        if (!store.ha() || store.haVolt().isEmpty()) return null;
+        double[] r;
+        try { r = Ha.voltage(this, store); } catch (java.io.IOException | RuntimeException e) { return null; }
+        if (r == null || r[1] < since - 60_000) return null;
+        int b = HaCore.band(r[0]);
+        return getString(R.string.msg_volt, (int) Math.round(r[0]), new SimpleDateFormat("HH:mm", Locale.US).format(new Date((long) r[1])))
+            + (b < 0 ? getString(R.string.volt_low) : b > 0 ? getString(R.string.volt_high) : "");
+    }
+
+    /** A message about the light coming back waits for the voltage: added to it once the plug reports, for 5 minutes. */
+    private void addVolt() {
+        String w = store.p.getString("voltFor", "");
+        if (w.isEmpty()) return;
+        try {
+            JSONObject o = new JSONObject(w);
+            long event = o.getLong("event");
+            String line = volt(event);
+            if (line != null) Telegram.edit(store, o.getLong("id"), o.getString("text") + "\n" + getString(R.string.sep) + "\n" + line);
+            else if (System.currentTimeMillis() < event + 300_000) return;
+        } catch (org.json.JSONException | Telegram.Failed | RuntimeException e) {
+            android.util.Log.w("PowerWatch", "voltage: " + e);
+            // Telegram didn't take it: one more try while there is time.
+            try { if (System.currentTimeMillis() < new JSONObject(w).optLong("event") + 300_000) return; } catch (org.json.JSONException x) { /* given up */ }
+        }
+        store.p.edit().remove("voltFor").commit();
+    }
+
+    /** Once a minute while the light is on: the voltage, and a message when it has been wrong long enough or is right again. */
+    private void watchVolt() {
+        if (!core.on || store.pause() != 0 || store.haVolt().isEmpty()) { forgetVolt(); return; }
+        double[] r;
+        try { r = Ha.voltage(this, store); } catch (java.io.IOException | RuntimeException e) { return; }
+        if (r == null) { forgetVolt(); return; }
+        long now = System.currentTimeMillis(), day = PlanCore.midnight(now);
+        SharedPreferences.Editor e = store.p.edit();
+        boolean same = store.p.getLong("vDay", 0) == day;
+        e.putLong("vDay", day).putFloat("vMin", (float) Math.min(r[0], same ? store.p.getFloat("vMin", 1000) : 1000))
+            .putFloat("vMax", (float) Math.max(r[0], same ? store.p.getFloat("vMax", 0) : 0));
+        VoltCore.Level was = volt.level;
+        VoltCore.Alarm a = volt.add(now, r[0]);
+        e.putString("volt", volt.save()).commit();
+        if (a != null) tell(voltText(a));
+        if (a != null || was != volt.level) push();
+    }
+
+    private void forgetVolt() {
+        if (volt.level == VoltCore.Level.NORMAL) { volt.reset(); return; }
+        volt.reset();
+        store.p.edit().putString("volt", volt.save()).commit();
+    }
+
+    private String voltText(VoltCore.Alarm a) {
+        int v = (int) Math.round(a.volts), worst = (int) Math.round(a.worst);
+        String since = new SimpleDateFormat("HH:mm", Locale.US).format(new Date(a.since));
+        boolean low = a.level == VoltCore.Level.LOW || a.level == VoltCore.Level.DANGER_LOW;
+        if (a.over) {
+            int was = a.level == VoltCore.Level.LOW ? R.string.v_was_low : a.level == VoltCore.Level.HIGH ? R.string.v_was_high
+                : a.level == VoltCore.Level.DANGER_LOW ? R.string.v_was_dlow : R.string.v_was_dhigh;
+            return getString(R.string.v_ok, v) + "\n" + getString(was, hm(a.lasted / 60_000), worst);
+        }
+        if (a.level == VoltCore.Level.LOW || a.level == VoltCore.Level.HIGH)
+            return getString(low ? R.string.v_low : R.string.v_high) + "\n" + getString(low ? R.string.v_window_low : R.string.v_window_high, v, (int) Math.round(a.min), (int) Math.round(a.max))
+                + "\n" + getString(R.string.v_since, since);
+        return getString(low ? R.string.v_danger_low : R.string.v_danger_high, v) + "\n" + getString(R.string.v_since, since) + "\n" + getString(R.string.v_advice);
+    }
+
+    /** The two lines about the bot's battery, as they are now. */
+    private String battery() {
+        return getString(R.string.msg_charge, level()) + "\n" + getString(statusText());
+    }
+
+    private int statusText() {
+        Intent b = batteryIntent();
         int s = b == null ? 0 : b.getIntExtra(BatteryManager.EXTRA_STATUS, 0);
-        return "\n" + getString(s == BatteryManager.BATTERY_STATUS_CHARGING ? R.string.msg_charging : s == BatteryManager.BATTERY_STATUS_FULL ? R.string.msg_full : plugged() ? R.string.msg_held : R.string.msg_not_charging);
+        return core.fault && !plugged() ? R.string.msg_fault_status
+            : s == BatteryManager.BATTERY_STATUS_CHARGING ? R.string.msg_charging : s == BatteryManager.BATTERY_STATUS_FULL ? R.string.msg_full
+            : plugged() ? R.string.msg_held : R.string.msg_not_charging;
     }
 
     private void warnLow(boolean in) {
         int l = level();
-        if (in || core.on || l < 0) return;
-        for (int at : new int[] {20, 10}) if (l <= at && warned > at) { warned = at; if (l > at - 10) tell(getString(R.string.msg_low) + charge()); }
+        if (in || core.on && !core.fault || l < 0) return;
+        for (int at : new int[] {20, 10}) if (l <= at && warned > at) {
+            warned = at;
+            if (l > at - 10) tell(core.fault ? getString(R.string.msg_admin) + "\n" + getString(R.string.msg_low_fault) : getString(R.string.msg_low));
+        }
     }
 
     private void tell(String text) {
         if (!store.ready()) return;
-        store.enqueue(text);
+        store.enqueue(text, battery());
         sendSoon(0);
+    }
+
+    /** What the day has been like so far, by what the bot saw. */
+    private String stats() {
+        long now = System.currentTimeMillis();
+        long[] d = today(now);
+        long dark = d[1], unknown = d[2];
+        String t = getString(R.string.stat_head, new SimpleDateFormat("HH:mm", Locale.US).format(new Date(now))) + "\n"
+            + (d[0] == 0 ? getString(R.string.stat_none) : getString(R.string.stat_count, d[0], getString(new int[] {R.string.stat_times1, R.string.stat_times2, R.string.stat_times5}[PlanCore.plural(d[0])])))
+            + "\n" + getString(R.string.stat_off, hm(dark)) + "\n" + getString(R.string.stat_on, hm(d[3]));
+        if (unknown > 0) t += "\n" + getString(R.string.stat_unknown, hm(unknown));
+        if (store.p.getLong("vDay", 0) == PlanCore.midnight(now))
+            t += "\n" + getString(R.string.stat_volt, Math.round(store.p.getFloat("vMin", 0)), Math.round(store.p.getFloat("vMax", 0)));
+        return t;
+    }
+
+    /** Today until [now]: how many outages began, then minutes without light, not watched, and with light. */
+    private long[] today(long now) {
+        long from = PlanCore.midnight(now);
+        List<long[]> off = store.spans("offs"), gaps = store.spans("gaps");
+        if (!core.on) off.add(new long[] {store.p.getLong("lost", now), now});
+        long pf = store.p.getLong("pauseFrom", 0), wf = store.p.getLong("watchFrom", from);
+        if (pf > 0) gaps.add(new long[] {pf, now});
+        if (wf > from) gaps.add(new long[] {from, wf});
+        long[] d = Core.day(off, gaps, from, now);
+        long all = (now - from) / 60_000, dark = Math.round(d[1] / 60_000.0), unknown = Math.round(d[2] / 60_000.0);
+        return new long[] {d[0], dark, unknown, Math.max(0, all - dark - unknown)};
+    }
+
+    /**
+     * The bot's own state in Home Assistant: the light, the battery, the charger, today's hours without light and the
+     * last change. On every event and every 5 minutes; Home Assistant forgets them when it restarts.
+     */
+    private void push() {
+        if (!store.haSet() || !armed) return;
+        try {
+            long now = System.currentTimeMillis(), lost = store.p.getLong("lost", 0), back = store.p.getLong("back", 0), last = Math.max(lost, back);
+            String n = getString(R.string.app) + ": ";
+            Ha.put(this, store, "binary_sensor.svitlo_vdoma_svitlo", HaCore.state(core.on ? "on" : "off", "friendly_name", n + getString(R.string.ha_e_light),
+                "device_class", "power", "paused", store.pause() != 0 ? "yes" : "no"));
+            Ha.put(this, store, "sensor.svitlo_vdoma_zariad", HaCore.state(String.valueOf(level()), "friendly_name", n + getString(R.string.ha_e_battery),
+                "device_class", "battery", "unit_of_measurement", "%", "state_class", "measurement"));
+            String st = getString(statusText());
+            Ha.put(this, store, "sensor.svitlo_vdoma_status", HaCore.state(st.substring(st.indexOf(':') + 1).trim(), "friendly_name", n + getString(R.string.ha_e_status), "icon", "mdi:battery-charging"));
+            Ha.put(this, store, "sensor.svitlo_vdoma_bez_svitla_sohodni", HaCore.state(String.valueOf(today(now)[1]), "friendly_name", n + getString(R.string.ha_e_off),
+                "device_class", "duration", "unit_of_measurement", "min", "state_class", "measurement"));
+            if (last > 0) Ha.put(this, store, "sensor.svitlo_vdoma_ostannia_zmina", HaCore.state(HaCore.iso(last).replace("Z", "+00:00"), "friendly_name", n + getString(R.string.ha_e_change),
+                "device_class", "timestamp", "event", getString(lost > back ? R.string.ha_lost : R.string.ha_back)));
+            if (!store.haVolt().isEmpty()) {
+                VoltCore.Level l = volt.level;
+                int vs = !core.on || store.pause() != 0 ? R.string.ha_v_unknown : l == VoltCore.Level.LOW ? R.string.ha_v_low : l == VoltCore.Level.HIGH ? R.string.ha_v_high
+                    : l == VoltCore.Level.DANGER_LOW ? R.string.ha_v_dlow : l == VoltCore.Level.DANGER_HIGH ? R.string.ha_v_dhigh : R.string.ha_v_normal;
+                Ha.put(this, store, "sensor.svitlo_vdoma_napruga", HaCore.state(getString(vs), "friendly_name", n + getString(R.string.ha_e_volt), "icon", "mdi:sine-wave"));
+            }
+            if (store.p.contains("haError")) store.p.edit().remove("haError").commit();
+        } catch (java.io.IOException | RuntimeException e) {
+            store.p.edit().putString("haError", String.valueOf(e.getMessage())).commit();
+        }
+    }
+
+    private String hm(long minutes) {
+        long h = minutes / 60, m = minutes % 60;
+        return h == 0 ? getString(R.string.plan_m, m) : m == 0 ? getString(R.string.stat_h, h) : getString(R.string.plan_hm, h, m);
     }
 
     private synchronized void sendSoon(long seconds) {
@@ -231,12 +420,14 @@ public class WatchService extends Service {
     private void send() {
         for (JSONObject o; store.ready() && (o = store.firstQueued()) != null; ) {
             boolean schedule = o.optBoolean("plan");
-            String text = o.optString("text");
+            String text = o.optString("text"), tail = o.optString("tail");
             if (schedule) {
-                String sum = plan.summary().replace("\n", "\n\n");
+                String sum = plan.message();
                 // The schedule has been given up meanwhile.
                 if (sum.isEmpty()) { store.dequeue(o); continue; }
-                text = text.isEmpty() ? sum : text + "\n\n" + sum;
+                // A new day: with how the day went so far.
+                tail = text.isEmpty() ? stats() + "\n\n" + battery() : battery();
+                text = (text.isEmpty() ? getString(R.string.news_new) : text) + "\n\n" + sum;
             }
             if (o.has("event")) {
                 refreshPlan();
@@ -244,8 +435,15 @@ public class WatchService extends Service {
                 if (line != null) text += "\n" + line;
             }
             if (!schedule && System.currentTimeMillis() - o.optLong("at") > 180_000) text += "\n" + getString(R.string.msg_late);
+            if (!tail.isEmpty()) text += "\n" + getString(R.string.sep) + "\n" + tail;
+            boolean back = o.has("event") && !o.optBoolean("lost");
+            String line = back ? volt(o.optLong("event")) : null;
+            if (line != null) text += "\n" + getString(R.string.sep) + "\n" + line;
             try {
-                Telegram.send(this, store, text, schedule);
+                long id = Telegram.send(this, store, text);
+                if (back && line == null && id != 0 && store.ha() && !store.haVolt().isEmpty() && System.currentTimeMillis() < o.optLong("event") + 300_000)
+                    try { store.p.edit().putString("voltFor", new JSONObject().put("id", id).put("text", text).put("event", o.optLong("event")).toString()).commit(); }
+                    catch (org.json.JSONException e) { throw new IllegalStateException(e); }
                 store.dequeue(o);
                 sendError = ""; backoff = 15;
             } catch (Telegram.Failed | RuntimeException e) {
@@ -289,6 +487,7 @@ public class WatchService extends Service {
         if (until != 0) return getString(R.string.st_paused_until, new SimpleDateFormat("HH:mm", Locale.US).format(new Date(until)));
         if (!armed) return getString(R.string.st_wait);
         if (!core.on) return getString(R.string.st_off, time(store.p.getLong("lost", 0)));
+        if (core.fault && !charger) return getString(R.string.st_fault);
         if (!charger) return getString(R.string.st_check);
         return getString(R.string.st_on);
     }
