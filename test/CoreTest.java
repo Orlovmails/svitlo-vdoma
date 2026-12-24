@@ -7,6 +7,8 @@ import local.powerwatch.Core.Kind;
 public class CoreTest {
     static int n;
     static void is(Object want, Object got) { n++; if (!String.valueOf(want).equals(String.valueOf(got))) throw new AssertionError("want " + want + ", got " + got); }
+    static String t(long at) { return at == 0 ? "-" : DtekCore.show(at, "HH:mm dd.MM"); }
+    static String d(DtekCore.Info i) { return i.reason + "|" + i.emergency + "|" + i.noPlan + "|" + t(i.from) + "|" + t(i.to) + "|" + t(i.updated); }
     static String s0(Object o) { return o == null ? "null" : "alarm"; }
     static String s(Event e) { return e == null ? "null" : e.kind + "@" + e.at / 1000; }
 
@@ -121,6 +123,19 @@ public class CoreTest {
             + " " + HaCore.change(hist, true, HaCore.iso("2026-12-21T03:00:00Z")) + " " + HaCore.change("[]", true, t0));
         is("{\"state\":\"on\",\"attributes\":{\"friendly_name\":\"Світло \\\"вдома\\\"\\u000a\",\"level\":74}}", HaCore.state("on", "friendly_name", "Світло \"вдома\"\n", "level", 74));
         is("{\"state\":\"5\",\"attributes\":{}}", HaCore.state("5"));
+        // What a person copies from DTEK's site.
+        String site = "За вашою адресою в даний момент відсутня електроенергія\nПричина: Екстренні відключення (Аварійне без застосування графіку погодинних відключень)\n"
+            + "Час початку \u2013 12:32 23.12.2026\nОрієнтовний час відновлення електроенергії \u2013 до 16:32 24.12.2026\n\nДата оновлення інформації \u2013 13:17 24.12.2026\n\nУвага!\n"
+            + "Графіки стабілізаційних відключень не діють. Час відновлення світла може змінюватись відповідно до ситуації";
+        is("Екстренні відключення (Аварійне без застосування графіку погодинних відключень)|true|true|12:32 23.12|16:32 24.12|13:17 24.12", d(DtekCore.parse(site)));
+        is(d(DtekCore.parse(site)), d(DtekCore.parse(site.replace('\n', ' ').replace(" \u2013", "\u00a0\u2014\u00a0"))));
+        is(d(DtekCore.parse(site)), d(DtekCore.parse(site.replace("\n", "\r\n"))));
+        is("Планові ремонтні роботи|false|false|09:00 25.12|17:00 25.12|-", d(DtekCore.parse("Причина: Планові ремонтні роботи\nЧас початку: 9:00 25.12.2026\nЧас відновлення: 17:00 25.12.2026")));
+        is("|false|false|-|00:00 25.12|-", d(DtekCore.parse("Орієнтовний час відновлення електроенергії до 24:00 24.12.2026")));
+        for (String bad : new String[] {"", "Привіт", "Час відновлення світла може змінюватись, о 12:00 24.12.2026 скажемо", site.replace("16:32", "26:32"), site.replace("16:32 24", "10:32 23"), site.replace("16:32 24.12.2026", "16:32 24.12.20261")})
+            is("null", DtekCore.parse(bad));
+        DtekCore.Info told = DtekCore.parse(site), later = DtekCore.parse(site.replace("16:32", "20:00"));
+        is("true false false", DtekCore.moved(told.from, told.to, later) + " " + DtekCore.moved(told.from, told.to, told) + " " + DtekCore.moved(0, 0, told));
         // The voltage, read once a minute.
         VoltCore vc = new VoltCore();
         long m0 = 1_000_000_000L, mn = 60_000;

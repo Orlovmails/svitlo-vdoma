@@ -28,8 +28,6 @@ import android.widget.TextView;
 import android.widget.Toast;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
@@ -43,7 +41,7 @@ public class MainActivity extends Activity {
     private LinearLayout box;
     private TextView state, detail, plan, log;
     private EditText token, chat, plug, haUrl, haToken;
-    private TextView haInfo;
+    private TextView haInfo, adminInfo;
     private CheckBox mobile, keepWifi;
     private Button pause, background;
     private final Runnable refresh = new Runnable() {
@@ -91,7 +89,11 @@ public class MainActivity extends Activity {
             recreate();
         });
         button(R.string.b_save, v -> { if (save()) toast(R.string.saved); });
-        button(R.string.b_find, v -> { if (save()) find(); });
+        button(R.string.b_find, v -> { if (save()) find(false); });
+        text(getString(R.string.f_admin), 14);
+        adminInfo = text("", 13);
+        button(R.string.b_admin, v -> { if (save()) find(true); });
+        admin();
         button(R.string.b_test, v -> { if (save()) test(false); });
         button(R.string.b_test_sim, v -> { if (save()) test(true); });
         text(getString(R.string.log), 16);
@@ -166,7 +168,8 @@ public class MainActivity extends Activity {
         if (!hk.isEmpty() && !HaCore.validToken(hk)) { toast(R.string.bad_ha_token); return false; }
         SharedPreferences.Editor e = store.p.edit().putString("plug", h).putString("chat", chat.getText().toString().trim()).putString("haUrl", hu)
             .putBoolean("sim", mobile.isChecked()).putBoolean("keepWifi", keepWifi.isChecked());
-        if (!k.isEmpty()) e.putString("token", k);
+        // Another bot counts its messages from its own number.
+        if (!k.isEmpty() && !k.equals(store.token())) e.putString("token", k).remove("tgNext").remove("chats").remove("dtekDraft");
         if (!hk.isEmpty()) e.putString("haToken", hk);
         e.commit();
         WatchService w = WatchService.current;
@@ -357,14 +360,15 @@ public class MainActivity extends Activity {
         return new AlertDialog.Builder(this).setTitle(title).setItems(names, (d, i) -> then.use(i)).setNegativeButton(android.R.string.cancel, null);
     }
 
-    private void find() {
+    /** The chat for the messages, or with [admin] the person who may send to the bot. */
+    private void find(boolean admin) {
         if (store.token().isEmpty()) { toast(R.string.need_token); return; }
         toast(R.string.working);
         new Thread(() -> {
             try {
                 JSONArray u = Telegram.call(null, store.token(), "getUpdates", "limit=100").optJSONArray("result");
-                List<JSONObject> chats = chats(u);
-                runOnUiThread(() -> askChat(chats));
+                List<JSONObject> chats = Bot.chats(store, u);
+                runOnUiThread(() -> { if (admin) askAdmin(chats); else askChat(chats); });
             } catch (Telegram.Failed e) { fail(e); }
         }).start();
     }
@@ -394,22 +398,29 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    /** Every chat the bot has heard from, the latest first. A channel shows up when the bot is made its admin or by a new post. */
-    private static List<JSONObject> chats(JSONArray updates) {
-        LinkedHashMap<Long, JSONObject> m = new LinkedHashMap<>();
-        for (int i = 0; updates != null && i < updates.length(); i++) {
-            for (String k : new String[] {"message", "channel_post", "my_chat_member"}) {
-                JSONObject o = updates.optJSONObject(i).optJSONObject(k), c = o == null ? null : o.optJSONObject("chat");
-                if (c == null) continue;
-                m.remove(c.optLong("id"));
-                JSONObject now = o.optJSONObject("new_chat_member");
-                String status = k.equals("my_chat_member") && now != null ? now.optString("status") : "";
-                if (!status.equals("left") && !status.equals("kicked")) m.put(c.optLong("id"), c);
-            }
-        }
-        List<JSONObject> l = new ArrayList<>(m.values());
-        Collections.reverse(l);
-        return l;
+    private static String name(JSONObject c) {
+        String n = c.optString("title");
+        if (n.isEmpty()) n = (c.optString("first_name") + " " + c.optString("last_name")).trim();
+        return c.has("username") ? n + " (@" + c.optString("username") + ")" : n;
+    }
+
+    private void askAdmin(List<JSONObject> all) {
+        if (isFinishing()) return;
+        List<JSONObject> l = new ArrayList<>();
+        for (JSONObject c : all) if (c.optString("type").equals("private")) l.add(c);
+        if (l.isEmpty() && store.admin() == 0) { say(getString(R.string.no_admin)); return; }
+        String[] names = new String[l.size()];
+        for (int i = 0; i < names.length; i++) names[i] = name(l.get(i));
+        AlertDialog.Builder b = list(R.string.ask_admin, names, i -> {
+            store.p.edit().putLong("admin", l.get(i).optLong("id")).putString("adminName", names[i]).commit();
+            admin(); toast(R.string.saved);
+        });
+        if (store.admin() != 0) b.setNeutralButton(R.string.b_nobody, (d, i) -> { store.p.edit().remove("admin").remove("adminName").remove("dtekDraft").commit(); admin(); });
+        b.show();
+    }
+
+    private void admin() {
+        adminInfo.setText(store.admin() == 0 ? getString(R.string.admin_none) : getString(R.string.admin_is, store.p.getString("adminName", "")));
     }
 
     /** Anyone can write to a bot, so the person picks the chat. */
@@ -418,11 +429,8 @@ public class MainActivity extends Activity {
         if (l.isEmpty()) { say(getString(R.string.no_chat)); return; }
         String[] names = new String[l.size()];
         for (int i = 0; i < names.length; i++) {
-            JSONObject c = l.get(i);
-            String t = c.optString("type"), n = c.optString("title");
-            if (n.isEmpty()) n = (c.optString("first_name") + " " + c.optString("last_name")).trim();
-            if (c.has("username")) n += " (@" + c.optString("username") + ")";
-            names[i] = getString(t.equals("channel") ? R.string.t_channel : t.equals("private") ? R.string.t_private : R.string.t_group) + ": " + n;
+            String t = l.get(i).optString("type");
+            names[i] = getString(t.equals("channel") ? R.string.t_channel : t.equals("private") ? R.string.t_private : R.string.t_group) + ": " + name(l.get(i));
         }
         new AlertDialog.Builder(this).setTitle(R.string.ask_chat)
             .setItems(names, (d, i) -> { chat.setText(String.valueOf(l.get(i).optLong("id"))); if (save()) toast(R.string.saved); })
@@ -435,7 +443,7 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             try {
                 boolean viaSim = sim;
-                if (sim) Telegram.sendOverMobile(this, store, getString(R.string.msg_test_sim));
+                if (sim) Telegram.sendOverMobile(this, store, getString(R.string.msg_test_sim), false);
                 else viaSim = Telegram.send(this, store, getString(R.string.msg_test)) < 0;
                 int said = viaSim ? R.string.sent_sim : R.string.sent;
                 say(getString(said));

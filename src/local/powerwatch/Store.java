@@ -31,6 +31,9 @@ final class Store {
     /** Home Assistant can be asked: its address and token are set. */
     boolean haSet() { return HaCore.base(haUrl()) != null && !haToken().isEmpty(); }
     boolean ha() { return HaCore.base(haUrl()) != null && !haToken().isEmpty() && !haPlug().isEmpty(); }
+    /** The person whose private messages the bot reads, 0 when nobody's. */
+    long admin() { return p.getLong("admin", 0); }
+    JSONArray chats() { return list("chats"); }
     boolean mobile() { return p.getBoolean("sim", false); }
     /** From Android 10 on an app may not switch Wi-Fi, so there it is left to Android. */
     static final boolean CAN_KEEP_WIFI = Build.VERSION.SDK_INT < 29;
@@ -67,6 +70,10 @@ final class Store {
     /** [tail] goes below the line at the end: the bot's battery. */
     void enqueue(String text, String tail) {
         try { add("queue", item(System.currentTimeMillis(), text).put("tail", tail), QUEUE_MAX); }
+        catch (JSONException e) { throw new IllegalStateException(e); }
+    }
+    void enqueueSilent(String text, String tail) {
+        try { add("queue", item(System.currentTimeMillis(), text).put("tail", tail).put("silent", true), QUEUE_MAX); }
         catch (JSONException e) { throw new IllegalStateException(e); }
     }
     /** [lost] and [at] are for the line about the schedule, which is written when the message goes out. */

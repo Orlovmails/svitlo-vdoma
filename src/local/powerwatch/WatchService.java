@@ -42,6 +42,9 @@ public class WatchService extends Service {
     private Core core;
     /** Used on the sender thread only. */
     private final VoltCore volt = new VoltCore();
+    private Bot bot;
+    /** One question to Telegram at a time, however slow the network. */
+    private final java.util.concurrent.atomic.AtomicBoolean asking = new java.util.concurrent.atomic.AtomicBoolean();
     private String boot;
     // Set by the receiver at the very moment; read by the watcher.
     private boolean charger;
@@ -79,6 +82,7 @@ public class WatchService extends Service {
     @Override public void onCreate() {
         store = new Store(this);
         plan = new Plan(this, store);
+        bot = new Bot(this, store);
         boot = Store.bootId();
         boolean sameBoot = boot.equals(store.p.getString("boot", "")), was = store.p.getBoolean("charger", true);
         armed = store.p.contains("on");
@@ -151,6 +155,7 @@ public class WatchService extends Service {
             in = charger; at = since;
         }
         ticks++;
+        listen();
         long seen = store.p.getLong("seen", 0);
         // After a flat battery the clock can start years back; wait for the network to set it.
         if (System.currentTimeMillis() < seen - 600_000 && SystemClock.elapsedRealtime() < 1_800_000) return;
@@ -172,6 +177,7 @@ public class WatchService extends Service {
             store.span("gaps", store.p.getLong("pauseFrom", 0), System.currentTimeMillis());
             store.p.edit().remove("pauseFrom").commit();
         }
+        daily();
         if (ticks % 2 == 0 && store.p.contains("voltFor") && !sender.isShutdown()) sender.execute(this::addVolt);
         if (ticks % 30 == 0 && !sender.isShutdown()) sender.execute(this::push);
         if (ticks % 6 == 3 && store.ha() && !sender.isShutdown()) sender.execute(this::watchVolt);
@@ -183,6 +189,20 @@ public class WatchService extends Service {
         warnLow(in);
         show();
     }
+
+    /** The person's messages to the bot: twice a minute, and at every step while a text waits for its button. */
+    private void listen() {
+        if (store.admin() == 0 || ticks % 3 != 0 && !bot.waiting() || sender.isShutdown() || !asking.compareAndSet(false, true)) return;
+        sender.execute(() -> {
+            try { bot.poll(); } catch (RuntimeException e) { android.util.Log.w("PowerWatch", "bot", e); }
+            finally { asking.set(false); }
+        });
+    }
+
+    boolean light() { return core.on; }
+
+    /** To the chat as it is, without the battery. */
+    void post(String text) { store.enqueue(text, ""); sendSoon(0); }
 
     private void keepWifi() {
         long gone = wifi.step(store.keepWifi());
@@ -290,6 +310,8 @@ public class WatchService extends Service {
         long now = System.currentTimeMillis(), day = PlanCore.midnight(now);
         SharedPreferences.Editor e = store.p.edit();
         boolean same = store.p.getLong("vDay", 0) == day;
+        if (!same && store.p.contains("vDay"))
+            e.putLong("vDay0", store.p.getLong("vDay", 0)).putFloat("vMin0", store.p.getFloat("vMin", 0)).putFloat("vMax0", store.p.getFloat("vMax", 0));
         e.putLong("vDay", day).putFloat("vMin", (float) Math.min(r[0], same ? store.p.getFloat("vMin", 1000) : 1000))
             .putFloat("vMax", (float) Math.max(r[0], same ? store.p.getFloat("vMax", 0) : 0));
         VoltCore.Level was = volt.level;
@@ -348,30 +370,50 @@ public class WatchService extends Service {
         sendSoon(0);
     }
 
-    /** What the day has been like so far, by what the bot saw. */
-    private String stats() {
-        long now = System.currentTimeMillis();
-        long[] d = today(now);
-        long dark = d[1], unknown = d[2];
-        String t = getString(R.string.stat_head, new SimpleDateFormat("HH:mm", Locale.US).format(new Date(now))) + "\n"
-            + (d[0] == 0 ? getString(R.string.stat_none) : getString(R.string.stat_count, d[0], getString(new int[] {R.string.stat_times1, R.string.stat_times2, R.string.stat_times5}[PlanCore.plural(d[0])])))
-            + "\n" + getString(R.string.stat_off, hm(dark)) + "\n" + getString(R.string.stat_on, hm(d[3]));
-        if (unknown > 0) t += "\n" + getString(R.string.stat_unknown, hm(unknown));
-        if (store.p.getLong("vDay", 0) == PlanCore.midnight(now))
-            t += "\n" + getString(R.string.stat_volt, Math.round(store.p.getFloat("vMin", 0)), Math.round(store.p.getFloat("vMax", 0)));
+    /**
+     * Just after midnight, how the day went, without a sound. In a pause this waits for its end, and after a start
+     * for the first minute, in which an outage or the light coming back while the bot was off is still found out.
+     */
+    private void daily() {
+        long now = System.currentTimeMillis(), day = PlanCore.midnight(now), told = store.p.getLong("dayTold", 0);
+        if (told == 0) { store.p.edit().putLong("dayTold", day).commit(); return; }
+        if (day <= told || now - day < 30_000 || ticks < 7) return;
+        store.p.edit().putLong("dayTold", day).commit();
+        String text = summary(PlanCore.midnight(day - 1), day);
+        if (text == null || !store.ready()) return;
+        store.enqueueSilent(text, battery());
+        sendSoon(0);
+    }
+
+    /** What the day was like by what the bot saw; null when it saw nothing of it. */
+    private String summary(long from, long to) {
+        long[] d = numbers(from, to);
+        if (d[1] == 0 && d[3] == 0) return null;
+        String t = getString(R.string.stat_head, DtekCore.show(from, "dd.MM"));
+        if (d[2] == 0 && d[0] == 0 && d[1] == 0) t += "\n" + getString(R.string.stat_all_on);
+        else if (d[2] == 0 && d[0] == 0 && d[3] == 0) t += "\n" + getString(R.string.stat_all_off);
+        else {
+            if (d[0] > 0) t += "\n" + getString(R.string.stat_count, d[0], getString(new int[] {R.string.stat_times1, R.string.stat_times2, R.string.stat_times5}[PlanCore.plural(d[0])]));
+            if (d[1] > 0) t += "\n" + getString(R.string.stat_off, hm(d[1]));
+            if (d[3] > 0) t += "\n" + getString(R.string.stat_on, hm(d[3]));
+        }
+        if (d[2] > 0) t += "\n" + getString(R.string.stat_unknown, hm(d[2]));
+        // The new day's readings may have begun already; then the old ones are kept beside them.
+        String k = store.p.getLong("vDay", 0) == from ? "" : store.p.getLong("vDay0", 0) == from ? "0" : null;
+        if (k != null) t += "\n" + getString(R.string.stat_volt, Math.round(store.p.getFloat("vMin" + k, 0)), Math.round(store.p.getFloat("vMax" + k, 0)));
         return t;
     }
 
-    /** Today until [now]: how many outages began, then minutes without light, not watched, and with light. */
-    private long[] today(long now) {
-        long from = PlanCore.midnight(now);
+    /** From [from] to [to], at the latest now: how many outages began, then minutes without light, not watched, and with light. */
+    private long[] numbers(long from, long to) {
+        long now = System.currentTimeMillis();
         List<long[]> off = store.spans("offs"), gaps = store.spans("gaps");
         if (!core.on) off.add(new long[] {store.p.getLong("lost", now), now});
         long pf = store.p.getLong("pauseFrom", 0), wf = store.p.getLong("watchFrom", from);
         if (pf > 0) gaps.add(new long[] {pf, now});
         if (wf > from) gaps.add(new long[] {from, wf});
-        long[] d = Core.day(off, gaps, from, now);
-        long all = (now - from) / 60_000, dark = Math.round(d[1] / 60_000.0), unknown = Math.round(d[2] / 60_000.0);
+        long[] d = Core.day(off, gaps, from, to);
+        long all = (to - from) / 60_000, dark = Math.round(d[1] / 60_000.0), unknown = Math.round(d[2] / 60_000.0);
         return new long[] {d[0], dark, unknown, Math.max(0, all - dark - unknown)};
     }
 
@@ -390,7 +432,7 @@ public class WatchService extends Service {
                 "device_class", "battery", "unit_of_measurement", "%", "state_class", "measurement"));
             String st = getString(statusText());
             Ha.put(this, store, "sensor.svitlo_vdoma_status", HaCore.state(st.substring(st.indexOf(':') + 1).trim(), "friendly_name", n + getString(R.string.ha_e_status), "icon", "mdi:battery-charging"));
-            Ha.put(this, store, "sensor.svitlo_vdoma_bez_svitla_sohodni", HaCore.state(String.valueOf(today(now)[1]), "friendly_name", n + getString(R.string.ha_e_off),
+            Ha.put(this, store, "sensor.svitlo_vdoma_bez_svitla_sohodni", HaCore.state(String.valueOf(numbers(PlanCore.midnight(now), now)[1]), "friendly_name", n + getString(R.string.ha_e_off),
                 "device_class", "duration", "unit_of_measurement", "min", "state_class", "measurement"));
             if (last > 0) Ha.put(this, store, "sensor.svitlo_vdoma_ostannia_zmina", HaCore.state(HaCore.iso(last).replace("Z", "+00:00"), "friendly_name", n + getString(R.string.ha_e_change),
                 "device_class", "timestamp", "event", getString(lost > back ? R.string.ha_lost : R.string.ha_back)));
@@ -425,8 +467,7 @@ public class WatchService extends Service {
                 String sum = plan.message();
                 // The schedule has been given up meanwhile.
                 if (sum.isEmpty()) { store.dequeue(o); continue; }
-                // A new day: with how the day went so far.
-                tail = text.isEmpty() ? stats() + "\n\n" + battery() : battery();
+                tail = battery();
                 text = (text.isEmpty() ? getString(R.string.news_new) : text) + "\n\n" + sum;
             }
             if (o.has("event")) {
@@ -440,7 +481,7 @@ public class WatchService extends Service {
             String line = back ? volt(o.optLong("event")) : null;
             if (line != null) text += "\n" + getString(R.string.sep) + "\n" + line;
             try {
-                long id = Telegram.send(this, store, text);
+                long id = Telegram.send(this, store, text, o.optBoolean("silent"));
                 if (back && line == null && id != 0 && store.ha() && !store.haVolt().isEmpty() && System.currentTimeMillis() < o.optLong("event") + 300_000)
                     try { store.p.edit().putString("voltFor", new JSONObject().put("id", id).put("text", text).put("event", o.optLong("event")).toString()).commit(); }
                     catch (org.json.JSONException e) { throw new IllegalStateException(e); }

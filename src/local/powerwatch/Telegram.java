@@ -26,11 +26,15 @@ final class Telegram {
     }
 
     /** Sends over the current network, then over the SIM card if that is allowed. Returns the message id, negative when it took the SIM card. */
-    static long send(Context c, Store s, String text) throws Failed {
-        try { return id(call(null, s.token(), "sendMessage", body(s, text))); }
+    static long send(Context c, Store s, String text) throws Failed { return send(c, s, text, false); }
+
+    /** [silent]: it comes without a sound. */
+    static long send(Context c, Store s, String text, boolean silent) throws Failed {
+        try { return id(call(null, s.token(), "sendMessage", body(s, text) + (silent ? QUIET : ""))); }
         catch (Failed e) { if (e.answered || !s.mobile()) throw e; }
-        return -id(sendOverMobile(c, s, text));
+        return -id(sendOverMobile(c, s, text, silent));
     }
+    private static final String QUIET = "&disable_notification=true";
 
     private static long id(JSONObject o) { JSONObject r = o.optJSONObject("result"); return r == null ? 0 : r.optLong("message_id"); }
 
@@ -40,7 +44,7 @@ final class Telegram {
         catch (Failed e) { if (!e.getMessage().contains("not modified")) throw e; }
     }
 
-    static JSONObject sendOverMobile(Context c, Store s, String text) throws Failed {
+    static JSONObject sendOverMobile(Context c, Store s, String text, boolean silent) throws Failed {
         ConnectivityManager m = (ConnectivityManager) c.getSystemService(Context.CONNECTIVITY_SERVICE);
         AtomicReference<Network> got = new AtomicReference<>();
         CountDownLatch up = new CountDownLatch(1);
@@ -51,7 +55,7 @@ final class Telegram {
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build(), cb);
         try {
             if (!up.await(30, TimeUnit.SECONDS)) throw new Failed(c.getString(R.string.no_mobile), false);
-            return call(got.get(), s.token(), "sendMessage", body(s, text));
+            return call(got.get(), s.token(), "sendMessage", body(s, text) + (silent ? QUIET : ""));
         } catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new Failed("stopped", false); }
         finally { m.unregisterNetworkCallback(cb); }
     }
@@ -59,6 +63,10 @@ final class Telegram {
     private static String body(Store s, String text) {
         try { return "chat_id=" + URLEncoder.encode(s.chat(), "UTF-8") + "&text=" + URLEncoder.encode(text, "UTF-8"); }
         catch (IOException e) { throw new IllegalStateException(e); }
+    }
+
+    static String url(String text) {
+        try { return URLEncoder.encode(text, "UTF-8"); } catch (IOException e) { throw new IllegalStateException(e); }
     }
 
     static JSONObject call(Network n, String token, String method, String body) throws Failed {
